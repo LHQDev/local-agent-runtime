@@ -1,0 +1,9 @@
+{
+  "status": "success",
+  "query": "分析 data/tables/results.csv 的基本信息",
+  "selected_memory_docs": [],
+  "max_memory_chars": 2000,
+  "total_chars": 0,
+  "truncated": false,
+  "errors": []
+}

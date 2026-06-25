@@ -1,0 +1,224 @@
+diff --git a/code/b1_agent_runtime.py b/code/b1_agent_runtime.py
+index 0b76212..88c7ea3 100644
+--- a/code/b1_agent_runtime.py
++++ b/code/b1_agent_runtime.py
+@@ -348,20 +348,21 @@ def _run_conversation_loop(
+     started = perf_counter()
+     conversation_messages = list(messages)  # copy, keep SystemMessage
+     all_turns: list[dict] = []
+     all_tool_messages: list[dict] = []
+     all_final_answers: list[str] = []
+     final_status = "success"
+     final_error = None
+     warnings: list[str] = []
+     tool_rounds_total = 0
+     llm_calls_total = 0
++    trace_compress_events: list[dict] = []
+ 
+     if selected_memory.get("status") in {"partial", "error"}:
+         warnings.append("memory selection completed with errors")
+ 
+     # Checkpoint resume
+     checkpoint = None
+     if runtime.get("resume") or runtime.get("cli_mode"):
+         checkpoint = _load_checkpoint(output_dir)
+         if checkpoint and not runtime.get("resume") and runtime.get("cli_mode"):
+             # CLI mode: ask user whether to resume
+@@ -395,20 +396,42 @@ def _run_conversation_loop(
+         for t in runtime.get("turns", []):
+             turn_inputs.append({"user_input": t["user_input"], "source": "batch"})
+ 
+         turn_index = 1
+         current_system_prompt = system_prompt
+     conversation_stopped = False
+ 
+     while turn_inputs and not conversation_stopped:
+         turn_info = turn_inputs[0]  # peek (don't pop yet — pop after success)
+ 
++        # Check if compression is needed before this turn
++        if execution_mode == "integrated" and model_file is not None:
++            from b1_compression import _compress_history, _get_max_input_tokens
++
++            max_tokens = _get_max_input_tokens(model_file)
++            before_len = len(conversation_messages)
++            conversation_messages = _compress_history(
++                conversation_messages,
++                max_tokens,
++                str(model_file),
++                str(output_dir),
++                llm_calls_total + 1,
++            )
++            if len(conversation_messages) < before_len:
++                trace_compress_events.append({
++                    "event": "compress",
++                    "before_messages": before_len,
++                    "after_messages": len(conversation_messages),
++                    "at_turn": turn_index,
++                    "at_llm_call": llm_calls_total,
++                })
++
+         # Save checkpoint before this turn
+         if execution_mode == "integrated":
+             _save_checkpoint(
+                 conversation_messages, tool_rounds_total, llm_calls_total,
+                 runtime, turn_index, tools_schema, selected_memory,
+                 execution_mode, output_dir,
+             )
+ 
+         turn_outdir = output_dir / f"turn_{turn_index}"
+         turn_outdir.mkdir(parents=True, exist_ok=True)
+@@ -512,20 +535,21 @@ def _run_conversation_loop(
+         "toolset": runtime["toolset"],
+         "max_turns": runtime["max_turns"],
+         "tool_rounds_used": tool_rounds_total,
+         "llm_call_count": llm_calls_total,
+         "total_turns": turn_index - 1,
+         "turns": all_turns,
+         "final_answer_path": "final_answer.md",
+         "memory_save": {"requested": runtime["save_memory"], "status": "not_requested"},
+         "warnings": warnings,
+         "error": final_error,
++        "compress_events": trace_compress_events,
+     }
+     write_json(trace, output_dir / "trace.json")
+ 
+     # memory save
+     saved_memory = None
+     if execution_mode == "integrated" and runtime["save_memory"] != "none" and trace["status"] == "success":
+         try:
+             from b5_memory import save_memory
+ 
+             saved_memory = save_memory(
+diff --git a/code/b1_compression.py b/code/b1_compression.py
+new file mode 100644
+index 0000000..fad9526
+--- /dev/null
++++ b/code/b1_compression.py
+@@ -0,0 +1,127 @@
++from __future__ import annotations
++
++import re
++from pathlib import Path
++
++from common.io_utils import read_yaml
++
++
++def _estimate_tokens(messages: list[dict]) -> int:
++    """Estimate token count from character count.
++
++    Rough heuristic: Chinese ~1.5 chars/token, English ~4 chars/token.
++    """
++    total_chars = 0
++    for message in messages:
++        content = message.get("content", "")
++        if not isinstance(content, str):
++            continue
++        total_chars += len(content)
++        # Count tool_calls content too
++        for call in message.get("tool_calls", []):
++            if isinstance(call, dict):
++                total_chars += len(str(call))
++
++    # Count Chinese characters (rough: Unicode range)
++    chinese_chars = len(re.findall(r'[一-鿿㐀-䶿]', str(messages)))
++    other_chars = max(total_chars - chinese_chars, 0)
++    estimated = int(chinese_chars / 1.5 + other_chars / 4)
++    return max(estimated, 1)
++
++
++def _get_max_input_tokens(model_config_path: Path) -> int:
++    """Read max_input_tokens from model config, default 4096."""
++    config = read_yaml(model_config_path)
++    return config.get("context", {}).get("max_input_tokens", 4096)
++
++
++def _generate_summary(
++    messages_to_compress: list[dict],
++    model_file: str,
++    output_dir: str,
++    call_index: int,
++) -> str:
++    """Ask B4 to generate a summary of compressed messages."""
++    summary_prompt = [
++        {
++            "role": "system",
++            "content": (
++                "你是一个对话摘要助手。请将以下对话历史压缩为简洁的摘要，"
++                "保留关键信息：用户意图、已完成的工具调用及其结果、每轮对话的核心结论。"
++                "用中文输出，不超过500字。"
++            ),
++        },
++        {
++            "role": "user",
++            "content": (
++                "请为以下对话生成摘要：\n\n"
++                + "\n".join(
++                    f"[{m['role']}]: {m.get('content', '')[:500]}"
++                    for m in messages_to_compress
++                )
++            ),
++        },
++    ]
++    from b1_agent_runtime import generate_ai_message
++
++    result = generate_ai_message(
++        model_file,
++        summary_prompt,
++        [],  # no tools for summary
++        "mock",  # default to mock; in production this would use real LLM
++        output_dir,
++        f"compress_summary_{call_index:03d}",
++    )
++    if result.get("status") == "success":
++        return result["ai_message"].get("content", "")
++    return "摘要生成失败。"
++
++
++def _compress_history(
++    messages: list[dict],
++    max_tokens: int,
++    model_file: str,
++    output_dir: str,
++    compress_call_index: int,
++    _keep_recent: int = 6,
++) -> list[dict]:
++    """Compress old messages into a summary appended to SystemMessage.
++
++    Args:
++        messages: Full message list.
++        max_tokens: Token limit threshold.
++        model_file: Path to model config.
++        output_dir: Output directory for artifacts.
++        compress_call_index: Running counter for naming summary artifacts.
++        _keep_recent: Number of most recent messages to preserve (default 6).
++
++    Returns:
++        Compressed message list (same SystemMessage + summary, then recent messages).
++    """
++    estimated = _estimate_tokens(messages)
++    if estimated <= max_tokens:
++        return messages  # no compression needed
++
++    # Preserve SystemMessage + last N messages
++    system_message = messages[0] if messages and messages[0]["role"] == "system" else None
++    preserved = messages[-_keep_recent:] if len(messages) > _keep_recent else messages[1:]
++    to_compress = messages[1:-_keep_recent] if len(messages) > _keep_recent else []
++
++    if not to_compress:
++        return messages  # nothing to compress
++
++    summary = _generate_summary(to_compress, model_file, output_dir, compress_call_index)
++
++    # Inject summary into SystemMessage
++    summary_block = (
++        "\n\n## 历史对话摘要\n\n"
++        "以下为之前对话轮次的压缩摘要，保留关键信息：\n"
++        f"{summary}"
++    )
++    if system_message:
++        system_message["content"] += summary_block
++        compressed = [system_message] + preserved
++    else:
++        compressed = [{"role": "system", "content": summary_block}] + preserved
++
++    return compressed

@@ -1,0 +1,10 @@
+{
+  "conversation_id": "bad_001",
+  "user_input": "test",
+  "system_prompt_path": "D:\\git\\lhq_agent\\prompts\\local_tool_agent.txt",
+  "selected_memory_ids": [],
+  "use_global_memory": false,
+  "toolset": "nonexistent_toolset",
+  "max_turns": 1,
+  "save_memory": "none"
+}

@@ -1,0 +1,32 @@
+{
+  "total": 3,
+  "success": 3,
+  "error": 0,
+  "total_elapsed_ms": 82.399,
+  "results": [
+    {
+      "conversation_id": "batch_001",
+      "status": "success",
+      "final_answer": "三条中文要点如下：\n1. Agent 系统通常由模型、工具、记忆和执行循环组成\n2. 工具调用让模型能够读取本地文件、执行计算，并把结果用于后续回答\n3. Memory 为 Agent 提供全局知识和历史对话上下文",
+      "elapsed_ms": 58.99,
+      "error": null,
+      "outdir": "D:\\git\\lhq_agent\\outputs\\B1_batch_test\\batch_001"
+    },
+    {
+      "conversation_id": "batch_002",
+      "status": "success",
+      "final_answer": "三条中文要点如下：\n1. Agent 系统通常由模型、工具、记忆和执行循环组成\n2. 工具调用让模型能够读取本地文件、执行计算，并把结果用于后续回答\n3. Memory 为 Agent 提供全局知识和历史对话上下文",
+      "elapsed_ms": 56.173,
+      "error": null,
+      "outdir": "D:\\git\\lhq_agent\\outputs\\B1_batch_test\\batch_002"
+    },
+    {
+      "conversation_id": "batch_003",
+      "status": "success",
+      "final_answer": "三条中文要点如下：\n1. Agent 系统通常由模型、工具、记忆和执行循环组成\n2. 工具调用让模型能够读取本地文件、执行计算，并把结果用于后续回答\n3. Memory 为 Agent 提供全局知识和历史对话上下文",
+      "elapsed_ms": 21.895,
+      "error": null,
+      "outdir": "D:\\git\\lhq_agent\\outputs\\B1_batch_test\\batch_003"
+    }
+  ]
+}
