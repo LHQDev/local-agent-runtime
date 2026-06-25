@@ -54,6 +54,27 @@ def make_skill_result(
     }
 
 
+def make_error_payload(exc: Exception) -> dict:
+    message = str(exc)
+    if isinstance(exc, FileNotFoundError):
+        code = "FILE_NOT_FOUND"
+    elif isinstance(exc, TimeoutError):
+        code = "TIMEOUT"
+    elif isinstance(exc, PermissionError):
+        code = "PERMISSION_DENIED"
+    elif isinstance(exc, ValueError):
+        lowered = message.casefold()
+        if "format" in lowered or "suffix" in lowered or "supports" in lowered:
+            code = "UNSUPPORTED_FORMAT"
+        elif "escapes data root" in lowered:
+            code = "PATH_ESCAPE"
+        else:
+            code = "INVALID_ARGUMENT"
+    else:
+        code = "EXECUTION_ERROR"
+    return {"type": type(exc).__name__, "code": code, "message": message}
+
+
 def ensure_json_object(value: Any, label: str = "value") -> None:
     if not isinstance(value, dict):
         raise ValueError(f"{label} must be a JSON object")

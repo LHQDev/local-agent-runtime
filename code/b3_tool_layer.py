@@ -12,7 +12,7 @@ from typing import Any
 from common.io_utils import append_jsonl, read_json, read_yaml, write_json
 from common.logging_utils import now_iso
 from common.path_utils import bootstrap_project_root, resolve_cli_path, resolve_from_file
-from common.schemas import ensure_json_object, make_skill_result, make_tool_message, normalize_tool_call
+from common.schemas import ensure_json_object, make_error_payload, make_skill_result, make_tool_message, normalize_tool_call
 
 
 bootstrap_project_root()
@@ -137,7 +137,7 @@ def _error_result(name: str, args: dict, exc: Exception, latency_ms: float = 0.0
         "error",
         args,
         None,
-        {"type": type(exc).__name__, "message": str(exc)},
+        make_error_payload(exc),
         latency_ms,
     )
 

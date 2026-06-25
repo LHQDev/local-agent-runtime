@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 outputs/_test_*/
+outputs/_verify_*/
 outputs/tmp*/
 models/*
 !models/.gitkeep
