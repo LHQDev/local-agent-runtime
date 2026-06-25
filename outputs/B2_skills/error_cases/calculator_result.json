@@ -1,0 +1,13 @@
+{
+  "skill_name": "calculator",
+  "status": "error",
+  "input": {
+    "expression": "__import__('os')"
+  },
+  "output": null,
+  "error": {
+    "type": "ValueError",
+    "message": "unsupported expression element: Call"
+  },
+  "latency_ms": 0.011
+}
