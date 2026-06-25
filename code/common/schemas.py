@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 
 
@@ -51,6 +52,15 @@ def make_skill_result(
         "error": error,
         "latency_ms": latency_ms,
     }
+
+
+def ensure_json_object(value: Any, label: str = "value") -> None:
+    if not isinstance(value, dict):
+        raise ValueError(f"{label} must be a JSON object")
+    try:
+        json.dumps(value, ensure_ascii=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} must be JSON serializable") from exc
 
 
 def normalize_tool_call(tool_call: dict[str, Any], index: int = 0) -> dict:

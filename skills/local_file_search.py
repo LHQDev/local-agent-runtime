@@ -24,6 +24,7 @@ def local_file_search(
     *,
     data_root: str | None = None,
 ) -> dict:
+    """Search local txt/md files and return ranked paths, scores, and snippets."""
     if not isinstance(query, str) or not query.strip():
         raise ValueError("query must be a non-empty string")
     if not isinstance(top_k, int) or isinstance(top_k, bool) or top_k <= 0:

@@ -12,7 +12,7 @@ from typing import Any
 from common.io_utils import append_jsonl, read_json, read_yaml, write_json
 from common.logging_utils import now_iso
 from common.path_utils import bootstrap_project_root, resolve_cli_path, resolve_from_file
-from common.schemas import make_skill_result, make_tool_message, normalize_tool_call
+from common.schemas import ensure_json_object, make_skill_result, make_tool_message, normalize_tool_call
 
 
 bootstrap_project_root()
@@ -182,6 +182,7 @@ def execute_tool_calls(
                     if "output_dir" in signature.parameters:
                         kwargs["output_dir"] = str(output_dir) if output_dir else None
                     output = function(**kwargs)
+                    ensure_json_object(output, "skill output")
                     latency_ms = round((perf_counter() - start) * 1000, 3)
                     result = make_skill_result(name, "success", args, output, None, latency_ms)
                 except (ImportError, AttributeError) as exc:

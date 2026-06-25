@@ -10,7 +10,7 @@ from time import perf_counter
 from common.io_utils import append_jsonl, read_json, write_json
 from common.logging_utils import now_iso
 from common.path_utils import DEFAULT_DATA_ROOT, bootstrap_project_root, resolve_cli_path
-from common.schemas import make_skill_result
+from common.schemas import ensure_json_object, make_skill_result
 
 
 bootstrap_project_root()
@@ -41,6 +41,7 @@ def run_skill(skill_name: str, input_data: dict, data_root: str | None = None, o
     start = perf_counter()
     try:
         output = function(**kwargs)
+        ensure_json_object(output, "skill output")
         status = "success"
         error = None
     except Exception as exc:  # Skill exceptions are a structured business result.

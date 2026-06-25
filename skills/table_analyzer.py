@@ -13,6 +13,7 @@ def table_analyzer(
     *,
     data_root: str | None = None,
 ) -> dict:
+    """Analyze a CSV/TSV file and return shape, preview rows, and numeric stats."""
     if not isinstance(max_rows_preview, int) or isinstance(max_rows_preview, bool) or max_rows_preview < 0:
         raise ValueError("max_rows_preview must be a non-negative integer")
     source, root = resolve_data_path(path, data_root)

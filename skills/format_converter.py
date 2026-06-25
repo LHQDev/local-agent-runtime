@@ -53,6 +53,7 @@ def format_converter(
     output_filename: str | None = None,
     output_dir: str | None = None,
 ) -> dict:
+    """Convert text to markdown bullets or JSON and write the converted file."""
     if not isinstance(text, str) or not text.strip():
         raise ValueError("text must be a non-empty string")
     target = target_format.strip().lower() if isinstance(target_format, str) else ""

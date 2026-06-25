@@ -37,6 +37,7 @@ def _evaluate(node: ast.AST) -> int | float:
 
 
 def calculator(expression: str) -> dict:
+    """Calculate a safe arithmetic expression and return {"result": number}."""
     if not isinstance(expression, str) or not expression.strip():
         raise ValueError("expression must be a non-empty string")
     if len(expression) > 200:
