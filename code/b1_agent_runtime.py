@@ -122,13 +122,22 @@ def _fixture_tool_messages(tool_calls: list[dict], preset_messages: dict) -> lis
     return results
 
 
-def run_agent(
-    input_path: str,
-    tools_config: str | None,
-    memory_config: str | None,
-    model_config: str | None,
-    outdir: str,
-    llm_mode: str | None = None,
+def _run_single_turn(
+    user_input: str,
+    messages: list[dict],
+    tool_rounds: int,
+    llm_calls: int,
+    execution_mode: str,
+    runtime: dict,
+    tools_schema: list[dict],
+    tools_file: Path | None,
+    model_file: Path | None,
+    mode: str,
+    output_dir: Path,
+    fixture_data: dict | None,
+    turn_index: int,
+    *,
+    raise_on_error: bool = True,
 ) -> dict:
     started = perf_counter()
     input_file = Path(input_path).resolve()
@@ -202,9 +211,6 @@ def run_agent(
     final_answer = ""
     status = "success"
     terminal_error = None
-    warnings = []
-    if selected_memory.get("status") in {"partial", "error"}:
-        warnings.append("memory selection completed with errors")
 
     while True:
         llm_calls += 1
@@ -277,7 +283,9 @@ def run_agent(
                 fixture_data["tool_messages"],
             )
         else:
-            tool_messages = execute_tool_calls(
+            from b3_tool_layer import execute_tool_calls as _b3_execute
+
+            tool_messages = _b3_execute(
                 tool_calls,
                 str(tools_file),
                 runtime["toolset"],
@@ -290,6 +298,106 @@ def run_agent(
         turn["latency_ms"] = round((perf_counter() - turn_start) * 1000, 3)
         turns.append(turn)
 
+    return {
+        "messages": messages,
+        "tool_rounds": tool_rounds,
+        "llm_calls": llm_calls,
+        "turns": turns,
+        "final_answer": final_answer,
+        "status": status,
+        "terminal_error": terminal_error,
+        "all_tool_messages": all_tool_messages,
+    }
+
+
+def run_agent(
+    input_path: str,
+    tools_config: str | None,
+    memory_config: str | None,
+    model_config: str | None,
+    outdir: str,
+    llm_mode: str | None = None,
+    *,
+    raise_on_error: bool = True,
+) -> dict:
+    started = perf_counter()
+    input_file = Path(input_path).resolve()
+    output_dir = Path(outdir).resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    runtime = _validate_runtime_input(read_json(input_file))
+    print(f"user_input: {runtime['user_input']}")
+    execution_mode = runtime["execution_mode"]
+    prompt_path = resolve_from_file(runtime["system_prompt_path"], input_file)
+    system_prompt = read_text(prompt_path).strip()
+    fixture_data = None
+    tools_file = memory_file = model_file = None
+    if execution_mode == "fixture":
+        fixture_data = _load_fixture_inputs(input_file, runtime)
+        selected_memory = fixture_data["selected_memory"]
+        tools_schema = fixture_data["tools_schema"]
+        mode = "fixture"
+    else:
+        if not tools_config or not memory_config or not model_config:
+            raise ValueError("integrated mode requires tools_config, memory_config, and model_config")
+        from b3_tool_layer import get_tools_schema
+        from b5_memory import load_memory
+
+        tools_file = Path(tools_config).resolve()
+        memory_file = Path(memory_config).resolve()
+        model_file = Path(model_config).resolve()
+        selected_memory = load_memory(
+            str(memory_file),
+            runtime["selected_memory_ids"],
+            runtime["use_global_memory"],
+            runtime["user_input"],
+            str(output_dir),
+        )
+        tools_schema = get_tools_schema(str(tools_file), runtime["toolset"], str(output_dir))
+        mode = llm_mode or _default_llm_mode(model_file)
+    memory_context = _memory_context(selected_memory)
+    if memory_context:
+        system_prompt = f"{system_prompt}\n\n{memory_context}"
+    messages = [
+        {"role": "system", "content": system_prompt},
+    ]
+    tool_rounds = 0
+    llm_calls = 0
+    turns = []
+    all_tool_messages = []
+    final_answer = ""
+    status = "success"
+    terminal_error = None
+    warnings = []
+    if selected_memory.get("status") in {"partial", "error"}:
+        warnings.append("memory selection completed with errors")
+
+    # --- single turn execution ---
+    turn_result = _run_single_turn(
+        runtime["user_input"],
+        messages,
+        tool_rounds,
+        llm_calls,
+        execution_mode,
+        runtime,
+        tools_schema,
+        tools_file,
+        model_file,
+        mode,
+        output_dir,
+        fixture_data,
+        turn_index=1,
+        raise_on_error=raise_on_error,
+    )
+    messages = turn_result["messages"]
+    tool_rounds = turn_result["tool_rounds"]
+    llm_calls = turn_result["llm_calls"]
+    turns = turn_result["turns"]
+    all_tool_messages = turn_result["all_tool_messages"]
+    final_answer = turn_result["final_answer"]
+    status = turn_result["status"]
+    terminal_error = turn_result["terminal_error"]
+
+    # --- output ---
     write_json(messages, output_dir / "messages.json")
     if execution_mode == "integrated":
         write_json(all_tool_messages, output_dir / "tool_messages.json")
