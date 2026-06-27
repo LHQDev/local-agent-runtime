@@ -399,6 +399,7 @@ def _run_conversation_loop(
         )
         conversation_messages = turn_result["messages"]
         llm_calls_total = turn_result["llm_calls"]
+        tool_rounds_total += turn_result["tool_rounds"]
         all_turns.extend(turn_result["turns"])
         all_tool_messages.extend(turn_result["all_tool_messages"])
         all_final_answers.append(turn_result["final_answer"])
@@ -504,6 +505,21 @@ def _run_conversation_loop(
             }
             trace["warnings"].append("memory save failed")
             write_json(trace, output_dir / "trace.json")
+
+    if execution_mode == "integrated":
+        append_jsonl(
+            {
+                "timestamp": now_iso(),
+                "conversation_id": runtime["conversation_id"],
+                "execution_mode": execution_mode,
+                "status": trace["status"],
+                "llm_mode": mode,
+                "tool_rounds_used": tool_rounds_total,
+                "llm_call_count": llm_calls_total,
+                "elapsed_ms": round((perf_counter() - started) * 1000, 3),
+            },
+            output_dir / "runtime_log.jsonl",
+        )
 
     return {
         "conversation_id": runtime["conversation_id"],
@@ -619,6 +635,7 @@ def run_agent(
         terminal_error = turn_result["terminal_error"]
 
     # --- output ---
+    write_json(messages, turn_outdir / "messages.json")
     write_json(messages, output_dir / "messages.json")
     if execution_mode == "integrated":
         write_json(all_tool_messages, output_dir / "tool_messages.json")
