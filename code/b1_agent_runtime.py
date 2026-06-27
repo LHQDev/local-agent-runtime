@@ -52,12 +52,19 @@ def _validate_runtime_input(payload: dict) -> dict:
         payload.setdefault("use_global_memory", False)
         if not isinstance(payload["use_global_memory"], bool):
             raise ValueError("use_global_memory must be boolean")
-        retrieval_mode = payload.setdefault("memory_retrieval_mode", "manual")
-        if retrieval_mode not in {"manual", "keyword", "vector"}:
-            raise ValueError("memory_retrieval_mode must be manual, keyword, or vector")
-        memory_top_k = payload.setdefault("memory_top_k", 3)
-        if not isinstance(memory_top_k, int) or isinstance(memory_top_k, bool) or memory_top_k <= 0:
-            raise ValueError("memory_top_k must be a positive integer")
+    # 新增: turns 字段校验
+    turns = payload.setdefault("turns", [])
+    if not isinstance(turns, list):
+        raise ValueError("turns must be a list")
+    for i, turn in enumerate(turns):
+        if not isinstance(turn, dict):
+            raise ValueError(f"turn {i} must be an object")
+        if not isinstance(turn.get("user_input"), str) or not turn["user_input"].strip():
+            raise ValueError(f"turn {i} user_input must be a non-empty string")
+    # 新增: cli_mode 字段校验
+    cli_mode = payload.setdefault("cli_mode", False)
+    if not isinstance(cli_mode, bool):
+        raise ValueError("cli_mode must be boolean")
     return payload
 
 
@@ -310,6 +317,208 @@ def _run_single_turn(
     }
 
 
+def _reload_system_prompt(prompt_path: str, input_file: Path) -> str:
+    """Stub: reload a system prompt from a named path.
+
+    Full implementation is in Task 6 of B1 Advanced Features.
+    """
+    resolved = resolve_from_file(prompt_path, input_file)
+    return read_text(resolved).strip()
+
+
+def _run_conversation_loop(
+    runtime: dict,
+    system_prompt: str,
+    messages: list[dict],
+    tools_schema: list[dict],
+    tools_file: Path | None,
+    model_file: Path | None,
+    memory_file: Path | None,
+    mode: str,
+    execution_mode: str,
+    output_dir: Path,
+    input_file: Path,
+    fixture_data: dict | None,
+    selected_memory: dict,
+    *,
+    raise_on_error: bool = True,
+) -> dict:
+    """Run a multi-turn conversation loop (batch or CLI interactive).
+
+    Returns the full result dict (same shape as run_agent return).
+    """
+    started = perf_counter()
+    conversation_messages = list(messages)  # copy, keep SystemMessage
+    all_turns: list[dict] = []
+    all_tool_messages: list[dict] = []
+    all_final_answers: list[str] = []
+    final_status = "success"
+    final_error = None
+    warnings: list[str] = []
+    tool_rounds_total = 0
+    llm_calls_total = 0
+
+    if selected_memory.get("status") in {"partial", "error"}:
+        warnings.append("memory selection completed with errors")
+
+    # Build turn queue
+    turn_inputs: list[dict] = [{"user_input": runtime["user_input"], "source": "initial"}]
+    for t in runtime.get("turns", []):
+        turn_inputs.append({"user_input": t["user_input"], "source": "batch"})
+
+    turn_index = 1
+    current_system_prompt = system_prompt
+    conversation_stopped = False
+
+    while turn_inputs and not conversation_stopped:
+        turn_info = turn_inputs.pop(0)
+
+        turn_outdir = output_dir / f"turn_{turn_index}"
+        turn_outdir.mkdir(parents=True, exist_ok=True)
+
+        # Ensure SystemMessage reflects current prompt
+        if conversation_messages and conversation_messages[0]["role"] == "system":
+            conversation_messages[0]["content"] = current_system_prompt
+
+        llm_calls_before = llm_calls_total
+        turn_result = _run_single_turn(
+            turn_info["user_input"],
+            conversation_messages,
+            0,  # tool_rounds reset per turn
+            llm_calls_total,
+            execution_mode,
+            runtime,
+            tools_schema,
+            tools_file,
+            model_file,
+            mode,
+            turn_outdir,
+            fixture_data,
+            turn_index,
+            raise_on_error=raise_on_error,
+        )
+        conversation_messages = turn_result["messages"]
+        llm_calls_total = turn_result["llm_calls"]
+        all_turns.extend(turn_result["turns"])
+        all_tool_messages.extend(turn_result["all_tool_messages"])
+        all_final_answers.append(turn_result["final_answer"])
+
+        if turn_result["status"] != "success":
+            final_status = turn_result["status"]
+            final_error = turn_result["terminal_error"]
+
+        # Write per-turn outputs
+        write_json(conversation_messages, turn_outdir / "messages.json")
+        write_text(turn_result["final_answer"].strip() + "\n", turn_outdir / "final_answer.md")
+        turn_trace = {
+            "turn_index": turn_index,
+            "user_input": turn_info["user_input"],
+            "status": turn_result["status"],
+            "llm_calls_this_turn": llm_calls_total - llm_calls_before,
+            "turns": turn_result["turns"],
+            "final_answer": turn_result["final_answer"],
+            "error": turn_result["terminal_error"],
+        }
+        write_json(turn_trace, turn_outdir / "trace.json")
+
+        if turn_result["status"] != "success" and not runtime["cli_mode"]:
+            break  # batch mode stops on error; CLI continues
+
+        turn_index += 1
+
+        # --- CLI interactive: read next input if no more pre-defined turns ---
+        if runtime["cli_mode"] and not turn_inputs:
+            try:
+                while True:
+                    next_input = input("> ").strip()
+                    if not next_input:
+                        # empty line = end conversation
+                        conversation_stopped = True
+                        break
+                    if next_input.startswith("/"):
+                        # handle commands
+                        parts = next_input.split(maxsplit=1)
+                        cmd = parts[0].lower()
+                        if cmd == "/exit":
+                            conversation_stopped = True
+                            break
+                        elif cmd == "/prompt" and len(parts) > 1:
+                            prompt_name = parts[1].strip()
+                            prompt_path = f"../prompts/{prompt_name}.txt"
+                            print(f"命令将在进阶五中支持: /prompt {prompt_name}")
+                            # stay in the loop, don't add to turn_inputs
+                        else:
+                            print(f"未知命令: {next_input} (支持: /exit, /prompt <name>)")
+                        continue  # read next input
+                    # Normal text -> add as a turn
+                    turn_inputs.append({"user_input": next_input, "source": "cli"})
+                    break
+            except (EOFError, KeyboardInterrupt):
+                print("\n对话结束。")
+                break
+
+    # --- final output ---
+    final_answer = all_final_answers[-1] if all_final_answers else ""
+    write_json(conversation_messages, output_dir / "messages.json")
+    write_text(final_answer.strip() + "\n", output_dir / "final_answer.md")
+
+    trace = {
+        "conversation_id": runtime["conversation_id"],
+        "execution_mode": execution_mode,
+        "status": final_status,
+        "toolset": runtime["toolset"],
+        "max_turns": runtime["max_turns"],
+        "tool_rounds_used": tool_rounds_total,
+        "llm_call_count": llm_calls_total,
+        "total_turns": turn_index - 1,
+        "turns": all_turns,
+        "final_answer_path": "final_answer.md",
+        "memory_save": {"requested": runtime["save_memory"], "status": "not_requested"},
+        "warnings": warnings,
+        "error": final_error,
+    }
+    write_json(trace, output_dir / "trace.json")
+
+    # memory save
+    saved_memory = None
+    if execution_mode == "integrated" and runtime["save_memory"] != "none" and trace["status"] == "success":
+        try:
+            from b5_memory import save_memory
+
+            saved_memory = save_memory(
+                str(memory_file),
+                runtime["conversation_id"],
+                runtime["save_memory"],
+                str(output_dir / "messages.json"),
+                str(output_dir / "trace.json"),
+                str(output_dir / "final_answer.md"),
+                str(output_dir),
+            )
+            trace["memory_save"] = {"requested": runtime["save_memory"], "status": "success"}
+            write_json(trace, output_dir / "trace.json")
+        except Exception as exc:
+            trace["memory_save"] = {
+                "requested": runtime["save_memory"],
+                "status": "error",
+                "error": {"type": type(exc).__name__, "message": str(exc)},
+            }
+            trace["warnings"].append("memory save failed")
+            write_json(trace, output_dir / "trace.json")
+
+    return {
+        "conversation_id": runtime["conversation_id"],
+        "execution_mode": execution_mode,
+        "status": trace["status"],
+        "final_answer": final_answer,
+        "messages_path": str(output_dir / "messages.json"),
+        "trace_path": str(output_dir / "trace.json"),
+        "final_answer_path": str(output_dir / "final_answer.md"),
+        "selected_memory": selected_memory,
+        "saved_memory": saved_memory,
+        "elapsed_ms": round((perf_counter() - started) * 1000, 3),
+    }
+
+
 def run_agent(
     input_path: str,
     tools_config: str | None,
@@ -371,31 +580,43 @@ def run_agent(
     if selected_memory.get("status") in {"partial", "error"}:
         warnings.append("memory selection completed with errors")
 
-    # --- single turn execution ---
-    turn_result = _run_single_turn(
-        runtime["user_input"],
-        messages,
-        tool_rounds,
-        llm_calls,
-        execution_mode,
-        runtime,
-        tools_schema,
-        tools_file,
-        model_file,
-        mode,
-        output_dir,
-        fixture_data,
-        turn_index=1,
-        raise_on_error=raise_on_error,
-    )
-    messages = turn_result["messages"]
-    tool_rounds = turn_result["tool_rounds"]
-    llm_calls = turn_result["llm_calls"]
-    turns = turn_result["turns"]
-    all_tool_messages = turn_result["all_tool_messages"]
-    final_answer = turn_result["final_answer"]
-    status = turn_result["status"]
-    terminal_error = turn_result["terminal_error"]
+    # --- multi-turn or single-turn execution ---
+    has_multiple_turns = bool(runtime.get("turns")) or runtime.get("cli_mode")
+    if has_multiple_turns:
+        return _run_conversation_loop(
+            runtime=runtime,
+            system_prompt=system_prompt,
+            messages=messages,
+            tools_schema=tools_schema,
+            tools_file=tools_file,
+            model_file=model_file,
+            memory_file=memory_file,
+            mode=mode,
+            execution_mode=execution_mode,
+            output_dir=output_dir,
+            input_file=input_file,
+            fixture_data=fixture_data,
+            selected_memory=selected_memory,
+            raise_on_error=raise_on_error,
+        )
+    else:
+        # single-turn: output to turn_1/ subdirectory for consistency
+        turn_outdir = output_dir / "turn_1"
+        turn_outdir.mkdir(parents=True, exist_ok=True)
+        turn_result = _run_single_turn(
+            runtime["user_input"], messages, tool_rounds, llm_calls,
+            execution_mode, runtime, tools_schema, tools_file, model_file,
+            mode, turn_outdir, fixture_data, turn_index=1,
+            raise_on_error=raise_on_error,
+        )
+        messages = turn_result["messages"]
+        tool_rounds = turn_result["tool_rounds"]
+        llm_calls = turn_result["llm_calls"]
+        turns = turn_result["turns"]
+        all_tool_messages = turn_result["all_tool_messages"]
+        final_answer = turn_result["final_answer"]
+        status = turn_result["status"]
+        terminal_error = turn_result["terminal_error"]
 
     # --- output ---
     write_json(messages, output_dir / "messages.json")
@@ -492,18 +713,33 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--model_config")
     parser.add_argument("--llm_mode", choices=["mock", "prompt_json"], default=None)
     parser.add_argument("--outdir", required=True)
+    parser.add_argument("--cli", action="store_true", help="Enable CLI interactive multi-turn mode")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        input_path = resolve_cli_path(args.input)
+        outdir = resolve_cli_path(args.outdir)
+        outdir.mkdir(parents=True, exist_ok=True)
+
+        if args.cli:
+            runtime_payload = read_json(input_path)
+            runtime_payload["cli_mode"] = True
+            # Write temp input next to the original file so relative paths resolve correctly
+            temp_input = input_path.parent / "_runtime_input_cli.json"
+            write_json(runtime_payload, temp_input)
+            effective_input = str(temp_input)
+        else:
+            effective_input = str(input_path)
+
         result = run_agent(
-            str(resolve_cli_path(args.input)),
+            effective_input,
             str(resolve_cli_path(args.tools_config)) if args.tools_config else None,
             str(resolve_cli_path(args.memory_config)) if args.memory_config else None,
             str(resolve_cli_path(args.model_config)) if args.model_config else None,
-            str(resolve_cli_path(args.outdir)),
+            str(outdir),
             args.llm_mode,
         )
         print(result["final_answer_path"])
