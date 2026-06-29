@@ -69,6 +69,17 @@ def _validate_runtime_input(payload: dict) -> dict:
     payload.setdefault("resume", False)
     if not isinstance(payload["resume"], bool):
         raise ValueError("resume must be boolean")
+    # 新增: prompt_switches 字段校验
+    prompt_switches = payload.setdefault("prompt_switches", [])
+    if not isinstance(prompt_switches, list):
+        raise ValueError("prompt_switches must be a list")
+    for i, sw in enumerate(prompt_switches):
+        if not isinstance(sw, dict):
+            raise ValueError(f"prompt_switch {i} must be an object")
+        if not isinstance(sw.get("after_user_turn"), int) or sw["after_user_turn"] < 0:
+            raise ValueError(f"prompt_switch {i} after_user_turn must be a non-negative integer")
+        if not isinstance(sw.get("prompt_path"), str) or not sw["prompt_path"]:
+            raise ValueError(f"prompt_switch {i} prompt_path must be a non-empty string")
     return payload
 
 
@@ -377,12 +388,30 @@ def _run_single_turn(
 
 
 def _reload_system_prompt(prompt_path: str, input_file: Path) -> str:
-    """Stub: reload a system prompt from a named path.
-
-    Full implementation is in Task 6 of B1 Advanced Features.
-    """
+    """Read a system prompt template from file."""
     resolved = resolve_from_file(prompt_path, input_file)
     return read_text(resolved).strip()
+
+
+def _check_prompt_switch(
+    current_turn: int,
+    switches: list[dict],
+    input_file: Path,
+) -> str | None:
+    """Check if a prompt switch is scheduled for this turn.
+
+    Args:
+        current_turn: Current user turn index (1-based).
+        switches: List of {"after_user_turn": int, "prompt_path": str}.
+        input_file: Path to the runtime_input.json for relative path resolution.
+
+    Returns:
+        New system prompt string if a switch occurred, None otherwise.
+    """
+    for switch in switches:
+        if switch.get("after_user_turn") == current_turn - 1:
+            return _reload_system_prompt(switch["prompt_path"], input_file)
+    return None
 
 
 def _run_conversation_loop(
@@ -417,6 +446,7 @@ def _run_conversation_loop(
     tool_rounds_total = 0
     llm_calls_total = 0
     trace_compress_events: list[dict] = []
+    trace_prompt_events: list[dict] = []
 
     if selected_memory.get("status") in {"partial", "error"}:
         warnings.append("memory selection completed with errors")
@@ -463,6 +493,18 @@ def _run_conversation_loop(
 
     while turn_inputs and not conversation_stopped:
         turn_info = turn_inputs[0]  # peek (don't pop yet — pop after success)
+
+        # Check prompt switch
+        prompt_switches = runtime.get("prompt_switches", [])
+        if prompt_switches:
+            new_prompt = _check_prompt_switch(turn_index, prompt_switches, input_file)
+            if new_prompt:
+                current_system_prompt = new_prompt
+                print(f"prompt switched at turn {turn_index}")
+                trace_prompt_events.append({
+                    "event": "prompt_switch",
+                    "at_turn": turn_index,
+                })
 
         # Check if compression is needed before this turn
         if execution_mode == "integrated" and model_file is not None:
@@ -568,7 +610,11 @@ def _run_conversation_loop(
                         elif cmd == "/prompt" and len(parts) > 1:
                             prompt_name = parts[1].strip()
                             prompt_path = f"../prompts/{prompt_name}.txt"
-                            print(f"命令将在进阶五中支持: /prompt {prompt_name}")
+                            try:
+                                current_system_prompt = _reload_system_prompt(prompt_path, input_file)
+                                print(f"已切换为 {prompt_name}.txt")
+                            except Exception as exc:
+                                print(f"切换失败: {exc}")
                             # stay in the loop, don't add to turn_inputs
                         else:
                             print(f"未知命令: {next_input} (支持: /exit, /prompt <name>)")
@@ -604,6 +650,7 @@ def _run_conversation_loop(
         "warnings": warnings,
         "error": final_error,
         "compress_events": trace_compress_events,
+        "prompt_switch_events": trace_prompt_events,
     }
     write_json(trace, output_dir / "trace.json")
 
