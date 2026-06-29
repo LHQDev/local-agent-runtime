@@ -76,7 +76,7 @@ def _validate_runtime_input(payload: dict) -> dict:
     for i, sw in enumerate(prompt_switches):
         if not isinstance(sw, dict):
             raise ValueError(f"prompt_switch {i} must be an object")
-        if not isinstance(sw.get("after_user_turn"), int) or sw["after_user_turn"] < 0:
+        if not isinstance(sw.get("after_user_turn"), int) or isinstance(sw["after_user_turn"], bool) or sw["after_user_turn"] < 0:
             raise ValueError(f"prompt_switch {i} after_user_turn must be a non-negative integer")
         if not isinstance(sw.get("prompt_path"), str) or not sw["prompt_path"]:
             raise ValueError(f"prompt_switch {i} prompt_path must be a non-empty string")
@@ -585,8 +585,12 @@ def _run_conversation_loop(
         }
         write_json(turn_trace, turn_outdir / "trace.json")
 
-        if turn_result["status"] != "success" and not runtime["cli_mode"]:
-            break  # batch mode stops on error; CLI continues
+        if turn_result["status"] != "success":
+            if not runtime["cli_mode"]:
+                break  # batch mode stops on error
+            # CLI mode: don't consume the turn, let user retry or skip
+            print(f"本轮对话出错 ({turn_result['status']})，请重试或输入 /exit 退出。")
+            continue
 
         turn_inputs.pop(0)  # consume after success
         turn_index += 1
@@ -634,6 +638,8 @@ def _run_conversation_loop(
     final_answer = all_final_answers[-1] if all_final_answers else ""
     write_json(conversation_messages, output_dir / "messages.json")
     write_text(final_answer.strip() + "\n", output_dir / "final_answer.md")
+    if execution_mode == "integrated":
+        write_json(all_tool_messages, output_dir / "tool_messages.json")
 
     trace = {
         "conversation_id": runtime["conversation_id"],
@@ -678,6 +684,8 @@ def _run_conversation_loop(
                 "error": {"type": type(exc).__name__, "message": str(exc)},
             }
             trace["warnings"].append("memory save failed")
+            if trace["status"] == "success":
+                trace["status"] = "partial"
             write_json(trace, output_dir / "trace.json")
 
     if execution_mode == "integrated":
