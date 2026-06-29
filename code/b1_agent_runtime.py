@@ -827,19 +827,41 @@ def run_agent(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run the local Agent message and tool loop.")
-    parser.add_argument("--input", required=True)
+    parser.add_argument("--input")
     parser.add_argument("--tools_config")
     parser.add_argument("--memory_config")
     parser.add_argument("--model_config")
     parser.add_argument("--llm_mode", choices=["mock", "prompt_json"], default=None)
     parser.add_argument("--outdir", required=True)
     parser.add_argument("--cli", action="store_true", help="Enable CLI interactive multi-turn mode")
+    parser.add_argument("--batch", help="Path to batch_input.json for batch mode")
+    parser.add_argument("--max_workers", type=int, default=1, help="Max parallel tasks in batch mode (default 1)")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        if args.batch:
+            from b1_batch import run_batch
+            batch_input = resolve_cli_path(args.batch)
+            outdir = resolve_cli_path(args.outdir)
+            result = run_batch(
+                str(batch_input),
+                str(resolve_cli_path(args.tools_config)) if args.tools_config else "",
+                str(resolve_cli_path(args.memory_config)) if args.memory_config else "",
+                str(resolve_cli_path(args.model_config)) if args.model_config else "",
+                str(outdir),
+                args.llm_mode,
+                args.max_workers,
+            )
+            print(outdir / "batch_results.json")
+            return 0
+
+        if not args.input:
+            print("fatal: --input is required (or use --batch for batch mode)", file=sys.stderr)
+            return 1
+
         input_path = resolve_cli_path(args.input)
         outdir = resolve_cli_path(args.outdir)
         outdir.mkdir(parents=True, exist_ok=True)
