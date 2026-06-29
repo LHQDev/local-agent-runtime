@@ -416,6 +416,7 @@ def _run_conversation_loop(
     warnings: list[str] = []
     tool_rounds_total = 0
     llm_calls_total = 0
+    trace_compress_events: list[dict] = []
 
     if selected_memory.get("status") in {"partial", "error"}:
         warnings.append("memory selection completed with errors")
@@ -462,6 +463,28 @@ def _run_conversation_loop(
 
     while turn_inputs and not conversation_stopped:
         turn_info = turn_inputs[0]  # peek (don't pop yet — pop after success)
+
+        # Check if compression is needed before this turn
+        if execution_mode == "integrated" and model_file is not None:
+            from b1_compression import _compress_history, _get_max_input_tokens
+
+            max_tokens = _get_max_input_tokens(model_file)
+            before_len = len(conversation_messages)
+            conversation_messages = _compress_history(
+                conversation_messages,
+                max_tokens,
+                str(model_file),
+                str(output_dir),
+                llm_calls_total + 1,
+            )
+            if len(conversation_messages) < before_len:
+                trace_compress_events.append({
+                    "event": "compress",
+                    "before_messages": before_len,
+                    "after_messages": len(conversation_messages),
+                    "at_turn": turn_index,
+                    "at_llm_call": llm_calls_total,
+                })
 
         # Save checkpoint before this turn
         if execution_mode == "integrated":
@@ -580,6 +603,7 @@ def _run_conversation_loop(
         "memory_save": {"requested": runtime["save_memory"], "status": "not_requested"},
         "warnings": warnings,
         "error": final_error,
+        "compress_events": trace_compress_events,
     }
     write_json(trace, output_dir / "trace.json")
 
