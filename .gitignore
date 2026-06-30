@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
-outputs/_test_*/
-outputs/tmp*/
+outputs/
+.superpowers/
+docs/
 models/*
 !models/.gitkeep
