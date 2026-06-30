@@ -1,0 +1,225 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "calculator",
+      "description": "Calculate a safe arithmetic expression.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "expression": {
+            "type": "string",
+            "description": "Inferred from Python parameter `expression`."
+          }
+        },
+        "required": [
+          "expression"
+        ],
+        "additionalProperties": false
+      },
+      "x-returns": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "number",
+            "description": "Calculated value."
+          }
+        }
+      },
+      "x-schema-source": "inferred"
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "file_reader",
+      "description": "Read a local UTF-8 txt or md file from the data directory.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Inferred from Python parameter `path`."
+          },
+          "max_chars": {
+            "type": "integer",
+            "description": "Inferred from Python parameter `max_chars`.",
+            "default": 2000
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "x-returns": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string",
+            "description": "File content."
+          },
+          "num_chars": {
+            "type": "integer",
+            "description": "Returned character count."
+          },
+          "source": {
+            "type": "string",
+            "description": "Normalized path relative to data root."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Whether content was truncated."
+          }
+        }
+      },
+      "x-schema-source": "inferred"
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "local_file_search",
+      "description": "Search local txt and md files for query terms.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Inferred from Python parameter `query`."
+          },
+          "root_dir": {
+            "type": "string",
+            "description": "Inferred from Python parameter `root_dir`.",
+            "default": "docs"
+          },
+          "file_types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Inferred from Python parameter `file_types`."
+          },
+          "top_k": {
+            "type": "integer",
+            "description": "Inferred from Python parameter `top_k`.",
+            "default": 5
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "x-returns": {
+        "type": "object",
+        "properties": {
+          "results": {
+            "type": "array",
+            "description": "Ranked paths, snippets, and scores."
+          }
+        }
+      },
+      "x-schema-source": "inferred"
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "table_analyzer",
+      "description": "Analyze a local CSV or TSV file.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Inferred from Python parameter `path`."
+          },
+          "max_rows_preview": {
+            "type": "integer",
+            "description": "Inferred from Python parameter `max_rows_preview`.",
+            "default": 5
+          },
+          "describe": {
+            "type": "boolean",
+            "description": "Inferred from Python parameter `describe`.",
+            "default": true
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "x-returns": {
+        "type": "object",
+        "properties": {
+          "num_rows": {
+            "type": "integer",
+            "description": "Data row count."
+          },
+          "num_columns": {
+            "type": "integer",
+            "description": "Column count."
+          },
+          "columns": {
+            "type": "array",
+            "description": "Column names."
+          },
+          "preview": {
+            "type": "array",
+            "description": "First rows."
+          },
+          "describe": {
+            "type": "object",
+            "description": "Numeric statistics by column."
+          }
+        }
+      },
+      "x-schema-source": "inferred"
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "format_converter",
+      "description": "Convert text to markdown bullets or formatted JSON and write the converted content to a file.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Inferred from Python parameter `text`."
+          },
+          "target_format": {
+            "type": "string",
+            "description": "Inferred from Python parameter `target_format`."
+          },
+          "output_filename": {
+            "type": "string",
+            "description": "Inferred from Python parameter `output_filename`."
+          }
+        },
+        "required": [
+          "text",
+          "target_format"
+        ],
+        "additionalProperties": false
+      },
+      "x-returns": {
+        "type": "object",
+        "properties": {
+          "formatted_text": {
+            "type": "string",
+            "description": "Converted text."
+          },
+          "generated_file_path": {
+            "type": "string",
+            "description": "Path of the generated output file."
+          }
+        }
+      },
+      "x-schema-source": "inferred"
+    }
+  }
+]

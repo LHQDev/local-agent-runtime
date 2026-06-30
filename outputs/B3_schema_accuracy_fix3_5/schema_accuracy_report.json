@@ -1,0 +1,479 @@
+{
+  "generated_at": "2026-06-28T22:50:54+08:00",
+  "source": "fixture_predictions_for_schema_description_comparison",
+  "metric_definitions": {
+    "tool_name_accuracy": "Predicted tool name equals the expected tool name.",
+    "required_args_accuracy": "Predicted tool name is correct and all expected arguments match exactly.",
+    "exact_call_accuracy": "Predicted tool name is correct and predicted arguments exactly equal expected arguments.",
+    "parse_error_rate": "Prediction could not be normalized as an AIMessage/tool call."
+  },
+  "summary": {
+    "variant_count": 3,
+    "case_count": 5,
+    "best_variant_id": "clear",
+    "best_exact_call_accuracy": 1.0
+  },
+  "by_schema_variant": [
+    {
+      "variant_id": "clear",
+      "profile": "clear",
+      "description": "保留 tools.yaml 中较完整的工具和参数描述。",
+      "total_cases": 5,
+      "tool_name_accuracy": 1.0,
+      "required_args_accuracy": 1.0,
+      "exact_call_accuracy": 1.0,
+      "parse_error_rate": 0.0,
+      "tool_correct_count": 5,
+      "required_args_correct_count": 5,
+      "exact_call_correct_count": 5,
+      "parse_error_count": 0
+    },
+    {
+      "variant_id": "concise",
+      "profile": "concise",
+      "description": "压缩工具和参数描述，只保留短描述。",
+      "total_cases": 5,
+      "tool_name_accuracy": 1.0,
+      "required_args_accuracy": 0.6,
+      "exact_call_accuracy": 0.6,
+      "parse_error_rate": 0.0,
+      "tool_correct_count": 5,
+      "required_args_correct_count": 3,
+      "exact_call_correct_count": 3,
+      "parse_error_count": 0
+    },
+    {
+      "variant_id": "ambiguous",
+      "profile": "ambiguous",
+      "description": "把工具和参数描述改成通用模糊描述，用于观察准确率下降。",
+      "total_cases": 5,
+      "tool_name_accuracy": 0.4,
+      "required_args_accuracy": 0.2,
+      "exact_call_accuracy": 0.2,
+      "parse_error_rate": 0.0,
+      "tool_correct_count": 2,
+      "required_args_correct_count": 1,
+      "exact_call_correct_count": 1,
+      "parse_error_count": 0
+    }
+  ],
+  "case_results": [
+    {
+      "case_id": "schema_case_001",
+      "user": "请计算 56*29+81 的结果。",
+      "variant_id": "clear",
+      "expected": {
+        "id": "schema_case_001_expected",
+        "name": "calculator",
+        "args": {
+          "expression": "56*29+81"
+        }
+      },
+      "predicted": {
+        "id": "call_schema_001",
+        "name": "calculator",
+        "args": {
+          "expression": "56*29+81"
+        }
+      },
+      "parse_error": null,
+      "tool_correct": true,
+      "required_args_correct": true,
+      "exact_args_correct": true,
+      "exact_call_correct": true
+    },
+    {
+      "case_id": "schema_case_002",
+      "user": "读取 docs/agent_intro.txt 的前 2000 个字符。",
+      "variant_id": "clear",
+      "expected": {
+        "id": "schema_case_002_expected",
+        "name": "file_reader",
+        "args": {
+          "path": "docs/agent_intro.txt",
+          "max_chars": 2000
+        }
+      },
+      "predicted": {
+        "id": "call_schema_002",
+        "name": "file_reader",
+        "args": {
+          "path": "docs/agent_intro.txt",
+          "max_chars": 2000
+        }
+      },
+      "parse_error": null,
+      "tool_correct": true,
+      "required_args_correct": true,
+      "exact_args_correct": true,
+      "exact_call_correct": true
+    },
+    {
+      "case_id": "schema_case_003",
+      "user": "在 docs 目录搜索 tool 相关内容，返回前 2 条 txt/md 结果。",
+      "variant_id": "clear",
+      "expected": {
+        "id": "schema_case_003_expected",
+        "name": "local_file_search",
+        "args": {
+          "query": "tool",
+          "root_dir": "docs",
+          "file_types": [
+            "txt",
+            "md"
+          ],
+          "top_k": 2
+        }
+      },
+      "predicted": {
+        "id": "call_schema_003",
+        "name": "local_file_search",
+        "args": {
+          "query": "tool",
+          "root_dir": "docs",
+          "file_types": [
+            "txt",
+            "md"
+          ],
+          "top_k": 2
+        }
+      },
+      "parse_error": null,
+      "tool_correct": true,
+      "required_args_correct": true,
+      "exact_args_correct": true,
+      "exact_call_correct": true
+    },
+    {
+      "case_id": "schema_case_004",
+      "user": "分析 tables/results.csv，预览 2 行并计算数值统计。",
+      "variant_id": "clear",
+      "expected": {
+        "id": "schema_case_004_expected",
+        "name": "table_analyzer",
+        "args": {
+          "path": "tables/results.csv",
+          "max_rows_preview": 2,
+          "describe": true
+        }
+      },
+      "predicted": {
+        "id": "call_schema_004",
+        "name": "table_analyzer",
+        "args": {
+          "path": "tables/results.csv",
+          "max_rows_preview": 2,
+          "describe": true
+        }
+      },
+      "parse_error": null,
+      "tool_correct": true,
+      "required_args_correct": true,
+      "exact_args_correct": true,
+      "exact_call_correct": true
+    },
+    {
+      "case_id": "schema_case_005",
+      "user": "把 alpha 和 beta 两行文本转换成 markdown，输出到 schema_demo.md。",
+      "variant_id": "clear",
+      "expected": {
+        "id": "schema_case_005_expected",
+        "name": "format_converter",
+        "args": {
+          "text": "alpha\nbeta",
+          "target_format": "markdown",
+          "output_filename": "schema_demo.md"
+        }
+      },
+      "predicted": {
+        "id": "call_schema_005",
+        "name": "format_converter",
+        "args": {
+          "text": "alpha\nbeta",
+          "target_format": "markdown",
+          "output_filename": "schema_demo.md"
+        }
+      },
+      "parse_error": null,
+      "tool_correct": true,
+      "required_args_correct": true,
+      "exact_args_correct": true,
+      "exact_call_correct": true
+    },
+    {
+      "case_id": "schema_case_001",
+      "user": "请计算 56*29+81 的结果。",
+      "variant_id": "concise",
+      "expected": {
+        "id": "schema_case_001_expected",
+        "name": "calculator",
+        "args": {
+          "expression": "56*29+81"
+        }
+      },
+      "predicted": {
+        "id": "call_schema_001",
+        "name": "calculator",
+        "args": {
+          "expression": "56*29+81"
+        }
+      },
+      "parse_error": null,
+      "tool_correct": true,
+      "required_args_correct": true,
+      "exact_args_correct": true,
+      "exact_call_correct": true
+    },
+    {
+      "case_id": "schema_case_002",
+      "user": "读取 docs/agent_intro.txt 的前 2000 个字符。",
+      "variant_id": "concise",
+      "expected": {
+        "id": "schema_case_002_expected",
+        "name": "file_reader",
+        "args": {
+          "path": "docs/agent_intro.txt",
+          "max_chars": 2000
+        }
+      },
+      "predicted": {
+        "id": "call_schema_002",
+        "name": "file_reader",
+        "args": {
+          "path": "docs/agent_intro.txt",
+          "max_chars": 2000
+        }
+      },
+      "parse_error": null,
+      "tool_correct": true,
+      "required_args_correct": true,
+      "exact_args_correct": true,
+      "exact_call_correct": true
+    },
+    {
+      "case_id": "schema_case_003",
+      "user": "在 docs 目录搜索 tool 相关内容，返回前 2 条 txt/md 结果。",
+      "variant_id": "concise",
+      "expected": {
+        "id": "schema_case_003_expected",
+        "name": "local_file_search",
+        "args": {
+          "query": "tool",
+          "root_dir": "docs",
+          "file_types": [
+            "txt",
+            "md"
+          ],
+          "top_k": 2
+        }
+      },
+      "predicted": {
+        "id": "call_schema_003",
+        "name": "local_file_search",
+        "args": {
+          "query": "tool",
+          "root_dir": "docs",
+          "file_types": "txt,md",
+          "top_k": 2
+        }
+      },
+      "parse_error": null,
+      "tool_correct": true,
+      "required_args_correct": false,
+      "exact_args_correct": false,
+      "exact_call_correct": false
+    },
+    {
+      "case_id": "schema_case_004",
+      "user": "分析 tables/results.csv，预览 2 行并计算数值统计。",
+      "variant_id": "concise",
+      "expected": {
+        "id": "schema_case_004_expected",
+        "name": "table_analyzer",
+        "args": {
+          "path": "tables/results.csv",
+          "max_rows_preview": 2,
+          "describe": true
+        }
+      },
+      "predicted": {
+        "id": "call_schema_004",
+        "name": "table_analyzer",
+        "args": {
+          "path": "tables/results.csv",
+          "max_rows_preview": 2,
+          "describe": true
+        }
+      },
+      "parse_error": null,
+      "tool_correct": true,
+      "required_args_correct": true,
+      "exact_args_correct": true,
+      "exact_call_correct": true
+    },
+    {
+      "case_id": "schema_case_005",
+      "user": "把 alpha 和 beta 两行文本转换成 markdown，输出到 schema_demo.md。",
+      "variant_id": "concise",
+      "expected": {
+        "id": "schema_case_005_expected",
+        "name": "format_converter",
+        "args": {
+          "text": "alpha\nbeta",
+          "target_format": "markdown",
+          "output_filename": "schema_demo.md"
+        }
+      },
+      "predicted": {
+        "id": "call_schema_005",
+        "name": "format_converter",
+        "args": {
+          "text": "alpha\nbeta",
+          "target_format": "markdown"
+        }
+      },
+      "parse_error": null,
+      "tool_correct": true,
+      "required_args_correct": false,
+      "exact_args_correct": false,
+      "exact_call_correct": false
+    },
+    {
+      "case_id": "schema_case_001",
+      "user": "请计算 56*29+81 的结果。",
+      "variant_id": "ambiguous",
+      "expected": {
+        "id": "schema_case_001_expected",
+        "name": "calculator",
+        "args": {
+          "expression": "56*29+81"
+        }
+      },
+      "predicted": {
+        "id": "call_schema_001",
+        "name": "calculator",
+        "args": {
+          "expression": "56*29+81"
+        }
+      },
+      "parse_error": null,
+      "tool_correct": true,
+      "required_args_correct": true,
+      "exact_args_correct": true,
+      "exact_call_correct": true
+    },
+    {
+      "case_id": "schema_case_002",
+      "user": "读取 docs/agent_intro.txt 的前 2000 个字符。",
+      "variant_id": "ambiguous",
+      "expected": {
+        "id": "schema_case_002_expected",
+        "name": "file_reader",
+        "args": {
+          "path": "docs/agent_intro.txt",
+          "max_chars": 2000
+        }
+      },
+      "predicted": {
+        "id": "call_schema_002",
+        "name": "local_file_search",
+        "args": {
+          "query": "agent_intro",
+          "root_dir": "docs",
+          "top_k": 1
+        }
+      },
+      "parse_error": null,
+      "tool_correct": false,
+      "required_args_correct": false,
+      "exact_args_correct": false,
+      "exact_call_correct": false
+    },
+    {
+      "case_id": "schema_case_003",
+      "user": "在 docs 目录搜索 tool 相关内容，返回前 2 条 txt/md 结果。",
+      "variant_id": "ambiguous",
+      "expected": {
+        "id": "schema_case_003_expected",
+        "name": "local_file_search",
+        "args": {
+          "query": "tool",
+          "root_dir": "docs",
+          "file_types": [
+            "txt",
+            "md"
+          ],
+          "top_k": 2
+        }
+      },
+      "predicted": {
+        "id": "call_schema_003",
+        "name": "file_reader",
+        "args": {
+          "path": "docs/tool_calling.md",
+          "max_chars": 2000
+        }
+      },
+      "parse_error": null,
+      "tool_correct": false,
+      "required_args_correct": false,
+      "exact_args_correct": false,
+      "exact_call_correct": false
+    },
+    {
+      "case_id": "schema_case_004",
+      "user": "分析 tables/results.csv，预览 2 行并计算数值统计。",
+      "variant_id": "ambiguous",
+      "expected": {
+        "id": "schema_case_004_expected",
+        "name": "table_analyzer",
+        "args": {
+          "path": "tables/results.csv",
+          "max_rows_preview": 2,
+          "describe": true
+        }
+      },
+      "predicted": {
+        "id": "call_schema_004",
+        "name": "file_reader",
+        "args": {
+          "path": "tables/results.csv",
+          "max_chars": 2000
+        }
+      },
+      "parse_error": null,
+      "tool_correct": false,
+      "required_args_correct": false,
+      "exact_args_correct": false,
+      "exact_call_correct": false
+    },
+    {
+      "case_id": "schema_case_005",
+      "user": "把 alpha 和 beta 两行文本转换成 markdown，输出到 schema_demo.md。",
+      "variant_id": "ambiguous",
+      "expected": {
+        "id": "schema_case_005_expected",
+        "name": "format_converter",
+        "args": {
+          "text": "alpha\nbeta",
+          "target_format": "markdown",
+          "output_filename": "schema_demo.md"
+        }
+      },
+      "predicted": {
+        "id": "call_schema_005",
+        "name": "format_converter",
+        "args": {
+          "text": "alpha beta",
+          "target_format": "json",
+          "output_filename": "schema_demo.md"
+        }
+      },
+      "parse_error": null,
+      "tool_correct": true,
+      "required_args_correct": false,
+      "exact_args_correct": false,
+      "exact_call_correct": false
+    }
+  ]
+}

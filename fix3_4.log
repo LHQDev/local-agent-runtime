@@ -1,0 +1,145 @@
+B3 fix3_4 - 工具调用统计
+日期: 2026-06-28
+模块: B3 Tools Schema 与工具执行
+目标: 完成扩展四“工具调用统计：次数、失败率、平均耗时，构造批量样例”。
+
+一、需求来源
+- PPT/Word/方案中 B3 扩展要求之一: 工具调用统计。
+- 指标要求: 调用次数、失败率、平均耗时。
+- 验收要求: 构造批量样例，能直接产生可复现统计结果。
+
+二、实现计划
+1. 复用 B3 已有 tool_call_log.jsonl。
+   - 每条日志已有 name、status、latency_ms、recovery、cache。
+   - 统计报告不改变 ToolMessage 协议。
+2. 新增统计报告函数。
+   - 输入: 本次运行的 log_records 或已有 tool_call_log.jsonl。
+   - 输出: tool_stats_report.json。
+3. 执行 tool_calls 时自动生成统计报告。
+   - --execute 正常产生 tool_messages.json、tool_call_log.jsonl、tool_stats_report.json。
+4. 增加独立统计命令。
+   - --stats_report --stats_from <tool_call_log.jsonl>
+   - 用于从已有日志重新生成报告。
+5. 构造批量样例。
+   - 新增 b3_tool_call_stats_batch.json。
+   - 10 条 tool_calls，包含 5 条成功和 5 条失败。
+6. 更新 README。
+   - 添加扩展四样例、命令、输出字段说明。
+
+三、代码变更
+1. agent/code/b3_tool_layer.py
+   - 新增 _average(values): 计算平均耗时。
+   - 新增 _rate(part, total): 计算失败率/缓存命中率。
+   - 新增 _read_tool_call_log(path): 读取 JSONL 执行日志。
+   - 新增 build_tool_stats_report(log_records, toolset, source): 生成统计报告。
+   - execute_tool_calls 在写完 tool_call_log.jsonl 后额外写出 tool_stats_report.json。
+   - CLI 新增参数:
+     * --stats_report: 独立统计模式。
+     * --stats_from: 指定已有 tool_call_log.jsonl。
+2. agent/data/messages/b3_tool_call_stats_batch.json
+   - 新增 10 条混合样例:
+     * calculator: 1 成功、1 运行期错误。
+     * file_reader: 1 成功、1 缺少必填参数错误。
+     * table_analyzer: 1 成功、1 参数类型错误。
+     * local_file_search: 1 成功、1 参数类型错误。
+     * format_converter: 1 成功。
+     * web_search: 1 未知工具错误。
+3. agent/README.md
+   - 4.1 输入文件增加统计样例。
+   - 4.2 增加扩展四执行命令和独立统计命令。
+   - 4.3 输出文件增加 tool_stats_report.json 说明。
+
+四、使用说明
+工作目录:
+  cd /root/siton-tmp/20235870/assignment_B/agent/code
+
+1. 执行批量统计样例:
+  /opt/conda/envs/wws-agent/bin/python b3_tool_layer.py     --tools_config ../configs/tools.yaml     --toolset basic_tools     --tool_calls ../data/messages/b3_tool_call_stats_batch.json     --execute     --outdir ../outputs/B3_stats_batch_fix3_4
+
+2. 从已有 tool_call_log.jsonl 重新生成统计报告:
+  /opt/conda/envs/wws-agent/bin/python b3_tool_layer.py     --tools_config ../configs/tools.yaml     --toolset basic_tools     --stats_report     --stats_from ../outputs/B3_stats_batch_fix3_4/tool_call_log.jsonl     --outdir ../outputs/B3_stats_from_log_fix3_4
+
+3. 常规 B3 回归:
+  /opt/conda/envs/wws-agent/bin/python b3_tool_layer.py     --tools_config ../configs/tools.yaml     --toolset basic_tools     --tool_calls ../data/messages/ai_message_with_tool_calls.json     --execute     --outdir ../outputs/B3_execute_regression_fix3_4
+
+4. B1 集成回归:
+  /opt/conda/envs/wws-agent/bin/python b1_agent_runtime.py     --input ../data/runtime_input_2.json     --tools_config ../configs/tools.yaml     --memory_config ../configs/memory.yaml     --model_config ../configs/model.yaml     --llm_mode mock     --outdir ../outputs/B1_b3_stats_regression_fix3_4
+
+五、tool_stats_report.json 字段说明
+1. 顶层字段
+   - generated_at: 报告生成时间。
+   - source: current_execute_run 或被统计的 tool_call_log.jsonl 路径。
+   - toolset: 当前工具集合。
+   - overall: 总体统计。
+   - by_tool: 按工具分组统计。
+2. overall / by_tool 共同指标
+   - total_calls: 调用次数。
+   - success_count: 成功次数。
+   - error_count: 失败次数。
+   - failure_rate: 失败率，error_count / total_calls。
+   - avg_latency_ms: 平均耗时，单位毫秒。
+   - min_latency_ms / max_latency_ms: 最小/最大耗时。
+   - cache_enabled_count / cache_hit_count / cache_hit_rate: 缓存相关统计。
+   - recovered_count: 可恢复错误成功修复次数。
+
+六、验证日志
+1. 语法检查
+命令:
+  /opt/conda/envs/wws-agent/bin/python -m py_compile agent/code/b3_tool_layer.py
+结果:
+  通过，无语法错误。
+
+2. 批量统计样例
+命令:
+  /opt/conda/envs/wws-agent/bin/python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --tool_calls ../data/messages/b3_tool_call_stats_batch.json --execute --outdir ../outputs/B3_stats_batch_fix3_4
+输出目录:
+  agent/outputs/B3_stats_batch_fix3_4
+总体结果:
+  {'total_calls': 10, 'success_count': 5, 'error_count': 5, 'failure_rate': 0.5, 'avg_latency_ms': 0.757, 'min_latency_ms': 0.007, 'max_latency_ms': 5.152, 'cache_enabled_count': 6, 'cache_hit_count': 0, 'cache_hit_rate': 0.0, 'recovered_count': 0}
+按工具结果:
+  - calculator: total=2, success=1, error=1, failure_rate=0.5, avg_latency_ms=0.336
+  - file_reader: total=2, success=1, error=1, failure_rate=0.5, avg_latency_ms=0.208
+  - format_converter: total=1, success=1, error=0, failure_rate=0.0, avg_latency_ms=0.47
+  - local_file_search: total=2, success=1, error=1, failure_rate=0.5, avg_latency_ms=0.407
+  - table_analyzer: total=2, success=1, error=1, failure_rate=0.5, avg_latency_ms=2.594
+  - web_search: total=1, success=0, error=1, failure_rate=1.0, avg_latency_ms=0.007
+结论:
+  调用次数、失败率、平均耗时均已输出；样例总计 10 次调用、5 次失败，failure_rate=0.5，符合预期。
+
+3. 从日志重新生成统计报告
+命令:
+  /opt/conda/envs/wws-agent/bin/python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --stats_report --stats_from ../outputs/B3_stats_batch_fix3_4/tool_call_log.jsonl --outdir ../outputs/B3_stats_from_log_fix3_4
+输出目录:
+  agent/outputs/B3_stats_from_log_fix3_4
+总体结果:
+  {'total_calls': 10, 'success_count': 5, 'error_count': 5, 'failure_rate': 0.5, 'avg_latency_ms': 0.757, 'min_latency_ms': 0.007, 'max_latency_ms': 5.152, 'cache_enabled_count': 6, 'cache_hit_count': 0, 'cache_hit_rate': 0.0, 'recovered_count': 0}
+结论:
+  独立统计模式可复用已有 JSONL 日志，结果与执行时自动生成的报告一致。
+
+4. 常规 B3 回归
+命令:
+  /opt/conda/envs/wws-agent/bin/python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --tool_calls ../data/messages/ai_message_with_tool_calls.json --execute --outdir ../outputs/B3_execute_regression_fix3_4
+输出目录:
+  agent/outputs/B3_execute_regression_fix3_4
+结果:
+  {'total_calls': 1, 'success_count': 1, 'error_count': 0, 'failure_rate': 0.0, 'avg_latency_ms': 0.688, 'min_latency_ms': 0.688, 'max_latency_ms': 0.688, 'cache_enabled_count': 1, 'cache_hit_count': 0, 'cache_hit_rate': 0.0, 'recovered_count': 0}
+结论:
+  常规 B3 工具执行仍成功，并自动生成统计报告。
+
+5. B1 集成回归
+命令:
+  /opt/conda/envs/wws-agent/bin/python b1_agent_runtime.py --input ../data/runtime_input_2.json --tools_config ../configs/tools.yaml --memory_config ../configs/memory.yaml --model_config ../configs/model.yaml --llm_mode mock --outdir ../outputs/B1_b3_stats_regression_fix3_4
+输出目录:
+  agent/outputs/B1_b3_stats_regression_fix3_4
+结果:
+  trace.status=success, tool_rounds_used=1, stats={'total_calls': 1, 'success_count': 1, 'error_count': 0, 'failure_rate': 0.0, 'avg_latency_ms': 0.324, 'min_latency_ms': 0.324, 'max_latency_ms': 0.324, 'cache_enabled_count': 1, 'cache_hit_count': 0, 'cache_hit_rate': 0.0, 'recovered_count': 0}
+结论:
+  B1 通过公开 execute_tool_calls 接口调用 B3，不需要修改即可获得统计报告。
+
+七、验收结论
+- B3 扩展四“工具调用统计”已完成。
+- 已支持自动统计和从已有日志重新统计两种方式。
+- 已输出总体和按工具统计，覆盖调用次数、失败率、平均耗时。
+- 已构造 10 条批量样例，成功/失败结果可复现。
+- 已更新 README 和本日志。
+- 已通过语法检查、批量样例、独立统计、常规 B3 回归和 B1 集成回归。

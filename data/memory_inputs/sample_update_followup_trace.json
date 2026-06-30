@@ -1,0 +1,6 @@
+{
+  "conversation_id": "conv_update_followup",
+  "status": "success",
+  "tool_rounds_used": 0,
+  "llm_call_count": 1
+}

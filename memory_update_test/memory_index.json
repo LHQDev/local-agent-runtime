@@ -1,0 +1,23 @@
+{
+  "mem_conversation_conv_update_base": {
+    "memory_id": "mem_conversation_conv_update_base",
+    "memory_type": "conversation",
+    "title": "Conversation conv_update_base",
+    "summary": "项目模块: B5 memory update\nB5 第 3 个拓展点状态: 已完成\n模型路径: /root/siton-tmp/20235870/assignment_B/Qwen3.5-4B\n向量检索: 已完成\n新增能力: 系统会根据新对话内容自动检索相关旧 memory，判断应该更新还是新增。\n新增能力: 合并时会去除重复信息，把补充内容追加到 Merged Updates。\n新增能力: 如果",
+    "path": "conversations/conv_update_base.md",
+    "conversation_id": "conv_update_base",
+    "created_at": "2026-06-27T22:08:34+08:00",
+    "updated_at": "2026-06-27T22:08:35+08:00",
+    "last_update_operation": "auto_merge"
+  },
+  "mem_conversation_conv_update_unrelated": {
+    "memory_id": "mem_conversation_conv_update_unrelated",
+    "memory_type": "conversation",
+    "title": "Conversation conv_update_unrelated",
+    "summary": "表格分析模块: CSV summary\n主题: 统计学生成绩表的行数、列数、均值和缺失值。\n状态: 已完成\n说明: 该任务属于 CSV 表格统计，与记忆维护主题不同，应保存为新的独立记录。",
+    "path": "conversations/conv_update_unrelated.md",
+    "conversation_id": "conv_update_unrelated",
+    "created_at": "2026-06-27T22:08:36+08:00",
+    "updated_at": "2026-06-27T22:08:36+08:00"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "conversation_id": "conv_update_base",
+  "save_type": "conversation",
+  "messages_path": "sample_update_base_messages.json",
+  "trace_path": "sample_update_base_trace.json",
+  "answer_path": "sample_update_base_answer.md"
+}

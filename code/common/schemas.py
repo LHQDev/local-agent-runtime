@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from typing import Any
 
 
@@ -52,36 +51,6 @@ def make_skill_result(
         "error": error,
         "latency_ms": latency_ms,
     }
-
-
-def make_error_payload(exc: Exception) -> dict:
-    message = str(exc)
-    if isinstance(exc, FileNotFoundError):
-        code = "FILE_NOT_FOUND"
-    elif isinstance(exc, TimeoutError):
-        code = "TIMEOUT"
-    elif isinstance(exc, PermissionError):
-        code = "PERMISSION_DENIED"
-    elif isinstance(exc, ValueError):
-        lowered = message.casefold()
-        if "format" in lowered or "suffix" in lowered or "supports" in lowered:
-            code = "UNSUPPORTED_FORMAT"
-        elif "escapes data root" in lowered:
-            code = "PATH_ESCAPE"
-        else:
-            code = "INVALID_ARGUMENT"
-    else:
-        code = "EXECUTION_ERROR"
-    return {"type": type(exc).__name__, "code": code, "message": message}
-
-
-def ensure_json_object(value: Any, label: str = "value") -> None:
-    if not isinstance(value, dict):
-        raise ValueError(f"{label} must be a JSON object")
-    try:
-        json.dumps(value, ensure_ascii=False)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{label} must be JSON serializable") from exc
 
 
 def normalize_tool_call(tool_call: dict[str, Any], index: int = 0) -> dict:

@@ -1,0 +1,10 @@
+[
+  {
+    "role": "user",
+    "content": "记录 B5 第 3 个拓展点的当前状态。"
+  },
+  {
+    "role": "assistant",
+    "content": "B5 第 3 个拓展点状态: 未完成，后续需要做 memory 更新合并。"
+  }
+]

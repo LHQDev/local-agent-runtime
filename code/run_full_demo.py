@@ -15,6 +15,7 @@ def _build_report(result: dict, outdir: Path) -> str:
     selected = read_json(outdir / "selected_memory.json")
     tools = read_json(outdir / "tools_schema.json")
     roles = " → ".join(message["role"] for message in messages)
+    retrieval = trace.get("memory_retrieval", {})
     files = sorted(path.relative_to(outdir).as_posix() for path in outdir.rglob("*") if path.is_file())
     return (
         "# Full Agent Demo Report\n\n"
@@ -23,6 +24,7 @@ def _build_report(result: dict, outdir: Path) -> str:
         f"- Message flow: `{roles}`\n"
         f"- Tool rounds: `{trace['tool_rounds_used']}`\n"
         f"- LLM calls: `{trace['llm_call_count']}`\n"
+        f"- Memory retrieval: `{retrieval.get('mode', 'unknown')}` / `{retrieval.get('status', 'unknown')}`\n"
         f"- Loaded memory documents: `{len(selected['selected_memory_docs'])}`\n"
         f"- Available tools: `{len(tools)}`\n\n"
         "## Final Answer\n\n"

@@ -1,0 +1,10 @@
+[
+  {
+    "role": "user",
+    "content": "记录一个 CSV 表格分析任务。"
+  },
+  {
+    "role": "assistant",
+    "content": "表格分析模块已完成 CSV summary，包括行列数、均值和缺失值。"
+  }
+]

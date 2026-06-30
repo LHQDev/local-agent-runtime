@@ -1,0 +1,143 @@
+B3 扩展二：可恢复错误有限重试
+时间：2026-06-28
+位置：/root/siton-tmp/20235870/assignment_B
+环境：/opt/conda/envs/wws-agent
+
+一、对应要求来源
+1. PPT《2026实训B方向》第 28 页 B3 进阶要求第二项：支持对可恢复错误进行有限重试。
+2. 个人 proposal 4.3.2：模型生成 tool call 时可能出现轻微错误，例如 max_chars 被输出为字符串 "2000"，或者文件路径出现多余空格；系统应修复可恢复错误，不盲目猜测缺失参数或未知工具。
+
+二、实现计划
+1. 在 B3 execute_tool_calls 中增加执行前恢复层，默认开启，但不改变正常 tool_call 的执行结果。
+2. 恢复动作严格限定在“格式明确、无语义猜测”的范围内：参数 trim、工具名 trim、数字字符串转数字、布尔字符串转 bool、JSON 字符串转 array/object、args JSON 字符串解析。
+3. 对每个 tool_call 最多进行一次恢复后重新校验；恢复后仍不合法则返回 error SkillResult。
+4. 缺少 required 参数、未知工具名等不可恢复错误不做猜测修复。
+5. 在 tool_call_log.jsonl 中增加 recovery 字段，记录 attempted、recovered 和 actions，便于验收展示。
+6. 增加可恢复与不可恢复样例，并补充 README 使用说明。
+
+三、实现策略说明
+B3 原有流程是 normalize_tool_call -> _validate_args -> 调用 Skill。扩展二在 _validate_args 失败或工具名前后空格导致找不到工具时插入恢复逻辑。恢复逻辑依赖 tools.yaml/schema 中的参数类型，不依赖 LLM，也不修改 B2 Skill。恢复完成后必须重新执行 _validate_args，只有重新校验通过才真正执行 Skill。这样可以减少轻微格式错误导致的 Agent 失败，同时保证不会把缺失参数、未知工具等严重错误“猜成成功”。
+
+四、修改文件
+1. agent/code/b3_tool_layer.py
+   - execute_tool_calls 新增 enable_recovery 参数，默认 True，保持 B1 调用自动获得恢复能力。
+   - CLI 新增 --disable_recovery，用于关闭恢复功能做对照实验。
+   - 新增 _coerce_value()，按 schema 类型做有限转换。
+   - 新增 _recover_tool_call()，统一修复工具名、参数名、参数值轻微格式错误。
+   - tool_call_log.jsonl 每条记录新增 recovery 字段。
+   - 保留原错误包装逻辑：恢复失败时仍输出 status=error 的 ToolMessage。
+
+2. agent/data/messages/b3_tool_call_recoverable_errors.json
+   - 新增可恢复错误批量样例：
+     - 参数名 " path " -> path。
+     - 路径 " docs/agent_intro.txt " -> docs/agent_intro.txt。
+     - max_chars "2000" -> 2000。
+     - 工具名 " table_analyzer " -> table_analyzer。
+     - describe "true" -> true。
+     - file_types 字符串 '["txt", "md"]' -> ["txt", "md"]。
+     - args JSON 字符串 -> args 对象。
+
+3. agent/data/messages/b3_tool_call_unrecoverable_errors.json
+   - 新增不可恢复错误批量样例：
+     - file_reader 缺少 required 参数 path。
+     - 未知工具 read_file。
+
+4. agent/README.md
+   - B3 输入文件说明新增两个扩展二样例。
+   - B3 命令说明新增默认恢复、--disable_recovery 对照、可恢复范围和不可恢复边界。
+   - B3 输出说明补充 tool_call_log.jsonl 中 recovery 字段。
+
+五、使用说明
+1. 默认开启恢复，运行可恢复错误样例：
+cd /root/siton-tmp/20235870/assignment_B/agent/code
+/opt/conda/envs/wws-agent/bin/python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --tool_calls ../data/messages/b3_tool_call_recoverable_errors.json --execute --outdir ../outputs/B3_recoverable_json_args_fix3_2
+
+2. 运行不可恢复错误样例：
+/opt/conda/envs/wws-agent/bin/python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --tool_calls ../data/messages/b3_tool_call_unrecoverable_errors.json --execute --outdir ../outputs/B3_unrecoverable_fix3_2
+
+3. 关闭恢复做对照实验：
+/opt/conda/envs/wws-agent/bin/python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --tool_calls ../data/messages/b3_tool_call_recoverable_errors.json --execute --disable_recovery --outdir ../outputs/B3_recovery_disabled_fix3_2
+
+4. 查看恢复记录：
+cat ../outputs/B3_recoverable_json_args_fix3_2/tool_call_log.jsonl
+每行 JSON 中的 recovery 字段包含：
+- attempted: 是否尝试恢复。
+- recovered: 是否恢复成功并继续执行。
+- actions: 实际恢复动作，如 trim_parameter_name、string_to_integer、string_to_boolean、json_string_to_array、parse_args_json_string。
+
+六、验证命令与结果
+
+1. 语法检查
+命令：
+cd /root/siton-tmp/20235870/assignment_B
+/opt/conda/envs/wws-agent/bin/python -m py_compile agent/code/b3_tool_layer.py
+结果：通过，无语法错误。
+
+2. 可恢复错误批量样例
+命令：
+cd /root/siton-tmp/20235870/assignment_B/agent/code
+/opt/conda/envs/wws-agent/bin/python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --tool_calls ../data/messages/b3_tool_call_recoverable_errors.json --execute --outdir ../outputs/B3_recoverable_json_args_fix3_2
+输出：
+/root/siton-tmp/20235870/assignment_B/agent/outputs/B3_recoverable_json_args_fix3_2/tool_messages.json
+结果摘要：
+- file_reader: success
+- table_analyzer: success
+- local_file_search: success
+- calculator: success
+恢复动作摘要：
+- call_recover_001: trim_parameter_name, trim_string(path), string_to_integer(max_chars)。
+- call_recover_002: trim_tool_name, trim_string(path), string_to_integer(max_rows_preview), string_to_boolean(describe)。
+- call_recover_003: trim_string(root_dir), json_string_to_array(file_types), string_to_integer(top_k)。
+- call_recover_004: parse_args_json_string。
+结论：可恢复错误会被修复后正常执行，日志记录 recovered=true。
+
+3. 不可恢复错误样例
+命令：
+/opt/conda/envs/wws-agent/bin/python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --tool_calls ../data/messages/b3_tool_call_unrecoverable_errors.json --execute --outdir ../outputs/B3_unrecoverable_fix3_2
+输出：
+/root/siton-tmp/20235870/assignment_B/agent/outputs/B3_unrecoverable_fix3_2/tool_messages.json
+结果摘要：
+- call_bad_001 file_reader: error，缺少 required 参数 path，虽然 max_chars 可转 integer，但不能猜 path。
+- call_bad_002 read_file: error，未知工具不自动映射到 file_reader。
+结论：不可恢复错误仍保持 error，不会误修复。
+
+4. 关闭恢复对照实验
+命令：
+/opt/conda/envs/wws-agent/bin/python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --tool_calls ../data/messages/b3_tool_call_recoverable_errors.json --execute --disable_recovery --outdir ../outputs/B3_recovery_disabled_fix3_2
+结果摘要：
+- file_reader: error
+- table_analyzer: error
+- local_file_search: error
+结论：同一批轻微错误在关闭恢复后失败，证明扩展二的恢复逻辑实际生效。
+
+5. 正常 tool_call 回归
+命令：
+/opt/conda/envs/wws-agent/bin/python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --tool_calls ../data/messages/ai_message_with_tool_calls.json --execute --outdir ../outputs/B3_execute_regression_fix3_2
+结果摘要：
+- file_reader: success
+结论：正常工具调用不受影响。
+
+6. B1 integrated 回归
+命令：
+/opt/conda/envs/wws-agent/bin/python b1_agent_runtime.py --input ../data/runtime_input.json --tools_config ../configs/tools.yaml --memory_config ../configs/memory.yaml --model_config ../configs/model.yaml --llm_mode mock --outdir ../outputs/B1_b3_recovery_regression_fix3_2
+结果摘要：
+- b1_status: success
+- tool_rounds: 1
+结论：B1 调用 B3 的完整链路仍可用。
+
+七、输出文件
+- agent/data/messages/b3_tool_call_recoverable_errors.json
+- agent/data/messages/b3_tool_call_unrecoverable_errors.json
+- agent/outputs/B3_recoverable_json_args_fix3_2/tool_messages.json
+- agent/outputs/B3_recoverable_json_args_fix3_2/tool_call_log.jsonl
+- agent/outputs/B3_unrecoverable_fix3_2/tool_messages.json
+- agent/outputs/B3_unrecoverable_fix3_2/tool_call_log.jsonl
+- agent/outputs/B3_recovery_disabled_fix3_2/tool_messages.json
+- agent/outputs/B3_execute_regression_fix3_2/tool_messages.json
+- agent/outputs/B1_b3_recovery_regression_fix3_2/trace.json
+
+八、最终结论
+B3 扩展二已经完成：系统现在支持对模型 tool_call 中的轻微格式错误进行一次有限恢复，并在日志中记录恢复动作。恢复范围严格由 schema 和明确规则控制，缺少必填参数和未知工具不会被猜测修复。正常 B3 执行和 B1 集成链路均通过回归验证。
+
+九、下一步
+B3 扩展三建议实现 tool_call 结果缓存：对确定性工具按 name + args 生成 SHA256 cache_key，相同调用复用历史 SkillResult，并在日志和统计报告中记录 cache_hit / cache_miss。

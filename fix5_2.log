@@ -1,0 +1,191 @@
+fix5_2.log
+B5 第 2 个拓展点：memory 长度管理与自动摘要压缩
+时间：2026-06-27
+位置：/root/siton-tmp/20235870/assignment_B
+环境：/opt/conda/envs/wws-agent
+
+一、实现计划
+1. 在已有 B5 memory 保存流程中增加长度阈值判断，避免长对话、长 Final Answer、长 Trace 直接写入后占满上下文。
+2. 当 memory 文档超过 memory.yaml 中的 compression.max_doc_chars 时，触发压缩；短文档保持原样保存，保证兼容旧逻辑。
+3. 压缩时保留核心回答，而不是简单截断：分别提取 Final Answer 摘要、关键事实、Messages 摘要、Trace 摘要、未解决问题。
+4. 支持两种摘要策略：优先调用本地 LLM 生成结构化 JSON 摘要；如果 LLM 不可用、输出不可解析或出错，则自动回退到规则式摘要。
+5. 保存压缩报告到 saved_memory.json 和 memory markdown 中，方便答辩时展示是否压缩、压缩方式、原始长度、保存长度、LLM 错误等信息。
+6. 补充长 memory 测试样例，分别验证 LLM 摘要效果、规则回退效果、显式加载、关键词检索、向量检索和短输入回归。
+
+二、实现策略说明
+第 2 个拓展点采用“阈值触发 + 结构化摘要 + 回退保护”的方案：save_memory 先按原逻辑生成完整 memory 文档，再根据 compression.max_doc_chars 判断是否需要压缩；需要压缩时，auto 模式优先调用本地 Agent/LLM，把 Final Answer、Messages、Trace 汇总成 answer_summary、key_facts、message_summary、trace_summary、open_issues 五个字段，这样可以保留结论、关键事实、工具调用结果、错误状态和后续问题；如果 LLM 不可用或输出格式异常，则走规则式摘要，保证功能不会因为模型问题中断。压缩后的 markdown 仍然沿用原 memory_id、conversation_id 和 memory 类型，因此原来的 load_memory、keyword retrieval 和 vector retrieval 都可以继续使用。
+
+三、修改文件
+1. agent/code/b5_memory.py
+   - 新增 compression 配置读取函数。
+   - 新增规则式摘要函数：Final Answer、Messages、Trace 分别压缩。
+   - 新增 LLM 摘要函数：调用 code/model.py 中的 load_model_and_tokenizer 与 generate_text。
+   - 新增 JSON 提取与宽松解析：支持从 LLM 输出中提取 JSON，必要时从非标准输出里恢复字段。
+   - 新增预算控制：对 answer_summary、key_facts、message_summary、trace_summary、open_issues 分项裁剪。
+   - save_memory 增加 model_config_path 可选参数，保持旧调用兼容。
+   - saved_memory.json 增加 compressed 与 compression_report 字段。
+   - CLI 增加 --model_config，用于指定 LLM 摘要使用的模型配置。
+
+2. agent/configs/memory.yaml
+   - 新增 compression 配置：
+     enabled: true
+     method: auto
+     max_doc_chars: 1600
+     max_answer_chars: 600
+     max_messages: 8
+     max_message_chars: 260
+     max_trace_chars: 600
+     llm.enabled: true
+     llm.model_config: ../configs/model.yaml
+     llm.max_input_chars: 6000
+     llm.max_new_tokens: 1024
+     llm.fallback_to_rule: true
+
+3. agent/configs/model_b5_local.yaml
+   - 新增本次测试使用的本地模型配置。
+   - 原 model.yaml 指向 /root/siton-pub/assignment_B/Qwen3.5-4B，当前服务器不存在该路径。
+   - model_b5_local.yaml 改为使用 /root/siton-tmp/20235870/assignment_B/Qwen3.5-4B。
+
+4. agent/data/memory_inputs/
+   - sample_long_final_answer.md
+   - sample_long_messages.json
+   - sample_long_trace.json
+   - memory_save_long_input.json
+   用于测试长 memory 是否触发摘要压缩。
+
+四、测试命令与结果
+
+1. 语法检查
+命令：
+cd /root/siton-tmp/20235870/assignment_B/agent/code
+/opt/conda/envs/wws-agent/bin/python -m py_compile b5_memory.py
+结果：通过，无语法错误。
+
+2. LLM 摘要压缩测试
+命令：
+cd /root/siton-tmp/20235870/assignment_B/agent/code
+/opt/conda/envs/wws-agent/bin/python b5_memory.py --config ../configs/memory.yaml --model_config ../configs/model_b5_local.yaml --save_type conversation --save_input_path ../data/memory_inputs/memory_save_long_input.json --outdir ../outputs/B5_memory_compress_llm
+输出：
+/root/siton-tmp/20235870/assignment_B/agent/outputs/B5_memory_compress_llm/saved_memory.json
+/root/siton-tmp/20235870/assignment_B/agent/outputs/B5_memory_compress_llm/memory_llm_summary.json
+/root/siton-tmp/20235870/assignment_B/agent/memory/conversations/conv_long_001.md
+结果摘要：
+{
+  "memory_id": "mem_conversation_conv_long_001",
+  "compressed": true,
+  "compression_report": {
+    "enabled": true,
+    "method": "llm",
+    "original_chars": 6339,
+    "saved_chars": 1847,
+    "compressed": true,
+    "reason": "exceeds_max_doc_chars",
+    "llm_error": null,
+    "max_doc_chars": 1600,
+    "budget_enforced": true
+  }
+}
+说明：LLM 成功输出可解析 JSON，parse_error 为 null，format_repaired 为 false。saved_chars 高于 max_doc_chars 是因为最终 markdown 还包含标题、元数据和 Compression Report，但仍低于 load_memory 的 max_memory_chars=2000，可完整注入上下文。
+
+3. LLM 摘要效果检查
+输出文件：
+/root/siton-tmp/20235870/assignment_B/agent/outputs/B5_memory_compress_llm/memory_llm_summary.json
+结果：
+- answer_summary 保留了 B5 memory 压缩机制、Final Answer/Messages/Trace 分块保留策略、LLM 优先与规则回退策略。
+- key_facts 生成 6 条关键事实。
+- message_summary 总结 8 轮对话的核心问题和回答原则。
+- trace_summary 保留 conv_long_001、integrated、success、tool_rounds_used=2、llm_call_count=4、工具调用成功等执行信息。
+- open_issues 保留 LLM JSON 稳定性、压缩后 max_memory_chars、keyword/vector 检索准确性等后续检查点。
+结论：LLM 摘要能准确保留核心回答，比简单截断更适合长 memory 保存。
+
+4. 规则式摘要回退测试
+命令：
+cd /root/siton-tmp/20235870/assignment_B/agent/code
+/opt/conda/envs/wws-agent/bin/python b5_memory.py --config ../configs/memory_compression_rule.yaml --save_type conversation --save_input_path ../data/memory_inputs/memory_save_long_input.json --outdir ../outputs/B5_memory_compress_rule
+输出：
+/root/siton-tmp/20235870/assignment_B/agent/outputs/B5_memory_compress_rule/saved_memory.json
+结果摘要：
+{
+  "enabled": true,
+  "method": "rule",
+  "original_chars": 6339,
+  "saved_chars": 1722,
+  "compressed": true,
+  "reason": "exceeds_max_doc_chars",
+  "llm_error": null,
+  "max_doc_chars": 1600,
+  "budget_enforced": true
+}
+结论：即使不使用 LLM，也能完成自动摘要压缩。
+
+5. 显式加载压缩 memory 测试
+命令：
+cd /root/siton-tmp/20235870/assignment_B/agent/code
+/opt/conda/envs/wws-agent/bin/python b5_memory.py --config ../configs/memory.yaml --select_memory_ids mem_conversation_conv_long_001 --use_global_memory false --query "验证长 memory 摘要压缩" --outdir ../outputs/B5_memory_compress_load
+输出：
+/root/siton-tmp/20235870/assignment_B/agent/outputs/B5_memory_compress_load/selected_memory.json
+结果摘要：
+- status: success
+- selected_memory_docs[0].memory_id: mem_conversation_conv_long_001
+- original_chars: 1847
+- included_chars: 1847
+- truncated: false
+- total_chars: 1847
+结论：压缩后的 memory 可以被 load_memory 完整加载，不会被 2000 字符上下文预算再次截断。
+
+6. 关键词检索整体效果测试
+命令：
+cd /root/siton-tmp/20235870/assignment_B/agent/code
+/opt/conda/envs/wws-agent/bin/python b5_memory.py --config ../configs/memory.yaml --query "B5 memory 压缩 保留核心信息" --retrieval_mode keyword --top_k 2 --use_global_memory true --outdir ../outputs/B5_memory_compress_keyword
+输出：
+/root/siton-tmp/20235870/assignment_B/agent/outputs/B5_memory_compress_keyword/selected_memory.json
+结果摘要：
+- retrieval_mode: keyword
+- keywords: B5, memory, 压缩, 保留, 核心, 信息
+- Top1: mem_conversation_conv_long_001, score=54
+- Top2: mem_conversation_conv_000, score=7
+结论：压缩后的 memory 保留了关键词和核心语义，关键词检索可以准确召回。
+
+7. 向量检索整体效果测试
+命令：
+cd /root/siton-tmp/20235870/assignment_B/agent/code
+/opt/conda/envs/wws-agent/bin/python b5_memory.py --config ../configs/memory.yaml --query "B5 memory 压缩 保留核心信息" --retrieval_mode vector --top_k 2 --use_global_memory true --outdir ../outputs/B5_memory_compress_vector
+输出：
+/root/siton-tmp/20235870/assignment_B/agent/outputs/B5_memory_compress_vector/selected_memory.json
+结果摘要：
+- retrieval_mode: vector
+- vector_backend: fastembed
+- embedding_model: BAAI/bge-small-zh-v1.5
+- local_files_only: true
+- Top1: mem_conversation_conv_long_001, similarity=0.761207
+- Top2: mem_conversation_conv_sample_001, similarity=0.545853
+结论：第 2 个拓展点的压缩 memory 可以和第 4 个拓展点的真实语义向量检索联合工作，语义相关的压缩 memory 被召回到第一位。
+
+8. 短 memory 保存回归测试
+命令：
+cd /root/siton-tmp/20235870/assignment_B/agent/code
+/opt/conda/envs/wws-agent/bin/python b5_memory.py --config ../configs/memory.yaml --save_type conversation --save_input_path ../data/memory_inputs/memory_save_input.json --outdir ../outputs/B5_memory_save_regression_compress
+输出：
+/root/siton-tmp/20235870/assignment_B/agent/outputs/B5_memory_save_regression_compress/saved_memory.json
+结果摘要：
+{
+  "memory_id": "mem_conversation_conv_sample_001",
+  "compressed": false,
+  "compression_report": {
+    "enabled": true,
+    "method": "none",
+    "original_chars": 616,
+    "saved_chars": 616,
+    "compressed": false,
+    "reason": "within_limit",
+    "llm_error": null
+  }
+}
+结论：短 memory 不会被误压缩，旧保存行为保持兼容。
+
+五、最终结论
+B5 第 2 个拓展点已经完成：系统现在支持 memory 长度管理、LLM 自动摘要、规则式回退、压缩报告记录，并通过了 LLM 效果测试、规则回退测试、显式加载测试、关键词检索测试、向量检索测试和短输入回归测试。
+
+六、注意事项
+1. 默认 memory.yaml 中 llm.model_config 仍为 ../configs/model.yaml，适合与原项目配置保持一致；本次实际测试使用 ../configs/model_b5_local.yaml，因为服务器当前可用模型路径是 /root/siton-tmp/20235870/assignment_B/Qwen3.5-4B。
+2. fix5_2.log 按“第几个拓展点”命名，只记录第 2 个拓展点；第 4 个拓展点向量检索记录在 fix5_4.log。

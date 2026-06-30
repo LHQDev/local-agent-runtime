@@ -10,14 +10,6 @@ toolsets:
     - local_file_search
     - table_analyzer
     - format_converter
-  extended_tools:
-    - calculator
-    - file_reader
-    - local_file_search
-    - table_analyzer
-    - format_converter
-    - read_then_convert
-    - python_sandbox
 
 tools:
   calculator:
@@ -66,7 +58,6 @@ tools:
       top_k: {type: integer, description: Maximum number of matches.}
     required: [query]
     returns:
-      query_terms: {type: array, description: "Normalized query terms used for ranking."}
       results: {type: array, description: "Ranked paths, snippets, and scores."}
 
   table_analyzer:
@@ -97,39 +88,3 @@ tools:
     returns:
       formatted_text: {type: string, description: Converted text.}
       generated_file_path: {type: string, description: Path of the generated output file.}
-
-  read_then_convert:
-    module: skills.read_then_convert
-    function: read_then_convert
-    description: Read a local txt or md file, convert the content to markdown or JSON, and write the converted file.
-    parameters:
-      path: {type: string, description: Path relative to the configured data root.}
-      target_format: {type: string, description: markdown or json.}
-      max_chars: {type: integer, description: Maximum number of file characters to read before conversion.}
-      output_filename: {type: string, description: Optional output filename.}
-    required: [path, target_format]
-    returns:
-      source: {type: string, description: Source file path relative to data root.}
-      num_chars: {type: integer, description: Number of source characters converted.}
-      truncated: {type: boolean, description: Whether source content was truncated before conversion.}
-      target_format: {type: string, description: Conversion target format.}
-      formatted_text: {type: string, description: Converted text.}
-      generated_file_path: {type: string, description: Path of the generated output file.}
-
-  python_sandbox:
-    module: skills.python_sandbox
-    function: python_sandbox
-    description: Execute a short restricted Python snippet with AST checks, timeout, and output limits.
-    parameters:
-      code: {type: string, description: Short Python code snippet. Imports and file access are blocked.}
-      timeout_seconds: {type: number, description: Execution timeout, max 5 seconds.}
-      max_output_chars: {type: integer, description: Maximum stdout/stderr characters to return.}
-    required: [code]
-    returns:
-      status: {type: string, description: success if the snippet completed without exception.}
-      stdout: {type: string, description: Captured standard output.}
-      stderr: {type: string, description: Captured standard error or traceback summary.}
-      returncode: {type: integer, description: Sandbox runner process return code.}
-      timed_out: {type: boolean, description: Whether execution timed out.}
-      truncated: {type: boolean, description: Whether stdout or stderr was truncated.}
-      workdir: {type: string, description: Temporary working directory used by the sandbox.}

@@ -1,0 +1,7 @@
+{
+  "conversation_id": "conv_update_followup",
+  "save_type": "conversation",
+  "messages_path": "sample_update_followup_messages.json",
+  "trace_path": "sample_update_followup_trace.json",
+  "answer_path": "sample_update_followup_answer.md"
+}

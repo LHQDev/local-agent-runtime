@@ -1,0 +1,20 @@
+{
+  "cache_key": "cfec31184e24d0d4db0de9609f7883d1218480e807127fe389ab1b501c20a00e",
+  "name": "calculator",
+  "args": {
+    "expression": "23 * 17 + 9"
+  },
+  "skill_result": {
+    "skill_name": "calculator",
+    "status": "success",
+    "input": {
+      "expression": "23 * 17 + 9"
+    },
+    "output": {
+      "result": 400
+    },
+    "error": null,
+    "latency_ms": 0.542
+  },
+  "created_at": "2026-06-28T22:36:41+08:00"
+}

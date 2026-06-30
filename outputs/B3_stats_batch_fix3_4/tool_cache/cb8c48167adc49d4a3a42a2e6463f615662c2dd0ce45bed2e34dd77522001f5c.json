@@ -1,0 +1,20 @@
+{
+  "cache_key": "cb8c48167adc49d4a3a42a2e6463f615662c2dd0ce45bed2e34dd77522001f5c",
+  "name": "calculator",
+  "args": {
+    "expression": "10 + 5 * 2"
+  },
+  "skill_result": {
+    "skill_name": "calculator",
+    "status": "success",
+    "input": {
+      "expression": "10 + 5 * 2"
+    },
+    "output": {
+      "result": 20
+    },
+    "error": null,
+    "latency_ms": 0.541
+  },
+  "created_at": "2026-06-28T22:45:41+08:00"
+}

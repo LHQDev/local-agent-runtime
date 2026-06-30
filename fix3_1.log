@@ -1,0 +1,136 @@
+B3 扩展一：自动从 Python 函数签名生成 / 校验 tools_schema
+时间：2026-06-28
+位置：/root/siton-tmp/20235870/assignment_B
+环境：/opt/conda/envs/wws-agent
+
+一、对应要求来源
+1. Word《B方向 Agent 智能体说明文档》B3 基础要求：读取 tools.yaml，根据 toolset 生成 tools_schema；接收 tool_calls，校验工具名和参数，调用 B2 Skill，保存 JSON 运行记录。
+2. PPT《2026实训B方向》第 28 页 B3 进阶要求第一项：自动从 Python 函数文件生成 tools_schema。
+3. 个人 proposal 4.3.1：读取 Python 函数签名与类型注解，自动校验 tools.yaml 是否与函数真实参数一致，并在缺少字段时自动补全基础参数类型。
+
+二、实现计划
+1. 保持 B3 原有默认行为不变：不指定额外参数时仍完全使用 tools.yaml 生成 schema，避免影响 B1/full demo。
+2. 新增 schema_source 参数，支持 config / inferred / merged 三种模式。
+3. inferred 模式从 Skill Python 函数签名、类型注解和默认值推断 parameters 与 required。
+4. merged 模式用函数签名确定参数、类型、required 和默认值，同时保留 tools.yaml 中人工写好的 description / items 等说明。
+5. 增加 schema audit：对比 tools.yaml 与函数签名，输出缺失参数、多余参数、类型不一致、required 不一致和 B3 自动注入参数。
+6. 补充 README 使用说明和独立验证输出。
+
+三、实现策略说明
+B3 原来依赖 tools.yaml 中手写参数 schema。扩展一增加了自动签名推断层，但默认仍为 schema_source=config，因此旧命令、B1 调用和 full demo 不需要改动。自动推断时，B3 动态加载 tools.yaml 中配置的 module/function，通过 inspect.signature 获取函数参数，通过 typing.get_type_hints 获取真实类型注解。data_root 和 output_dir 属于 B3 执行时自动注入参数，不暴露给 LLM，因此被记录为 injected_parameters 并从 tools_schema.parameters 中排除。
+
+四、修改文件
+1. agent/code/b3_tool_layer.py
+   - 新增 INJECTED_PARAMETERS = {data_root, output_dir}。
+   - 新增 _load_tool_function()，统一动态加载 Skill 函数。
+   - 新增 _json_schema_from_annotation()，将 Python 类型注解映射为 JSON Schema 类型。
+   - 新增 _infer_parameters_from_function()，从函数签名推断 properties、required 和 injected 参数。
+   - 新增 _schema_from_function()，生成 inferred / merged 参数 schema。
+   - 新增 _schema_audit()，对比 tools.yaml 与函数签名。
+   - get_tools_schema() 新增 schema_source 参数，默认 config，兼容旧调用。
+   - CLI 新增 --schema_source config|inferred|merged。
+   - schema 导出时新增 tool_schema_audit.json，并在 tool_schema_report.json 中加入 schema_source 和 schema_audit_summary。
+
+2. agent/README.md
+   - B3 演示命令新增 --schema_source inferred / merged 用法。
+   - B3 输出说明新增 tool_schema_audit.json。
+   - 说明 config / inferred / merged 三种模式的区别。
+
+五、使用说明
+1. 保持原基础版 schema 生成：
+cd /root/siton-tmp/20235870/assignment_B/agent/code
+/opt/conda/envs/wws-agent/bin/python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --export_schema --outdir ../outputs/B3_tools
+
+2. 自动从 Python 函数签名生成 schema：
+/opt/conda/envs/wws-agent/bin/python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --export_schema --schema_source inferred --outdir ../outputs/B3_schema_inferred_fix3_1
+
+3. 使用函数签名 + tools.yaml 描述合并 schema：
+/opt/conda/envs/wws-agent/bin/python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --export_schema --schema_source merged --outdir ../outputs/B3_schema_merged_fix3_1
+
+4. 查看审计报告：
+- ../outputs/B3_schema_inferred_fix3_1/tool_schema_report.json
+- ../outputs/B3_schema_inferred_fix3_1/tool_schema_audit.json
+其中 schema_audit_summary 会显示 aligned_tools / warning_tools；每个工具记录 configured_parameters、inferred_parameters、missing_in_tools_yaml、extra_in_tools_yaml、required_mismatch、type_mismatches、injected_parameters。
+
+六、验证命令与结果
+
+1. 语法检查
+命令：
+cd /root/siton-tmp/20235870/assignment_B/agent/code
+/opt/conda/envs/wws-agent/bin/python -m py_compile b3_tool_layer.py
+结果：通过，无语法错误。
+
+2. inferred 自动 schema 生成
+命令：
+/opt/conda/envs/wws-agent/bin/python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --export_schema --schema_source inferred --outdir ../outputs/B3_schema_inferred_fix3_1
+输出：
+/root/siton-tmp/20235870/assignment_B/agent/outputs/B3_schema_inferred_fix3_1/tools_schema.json
+/root/siton-tmp/20235870/assignment_B/agent/outputs/B3_schema_inferred_fix3_1/tool_schema_report.json
+/root/siton-tmp/20235870/assignment_B/agent/outputs/B3_schema_inferred_fix3_1/tool_schema_audit.json
+结果摘要：
+{
+  "aligned_tools": 5,
+  "warning_tools": 0
+}
+五个工具 calculator、file_reader、local_file_search、table_analyzer、format_converter 均 aligned，无缺失参数、多余参数、类型不一致或 required 不一致。
+
+3. inferred 参数推断效果检查
+结果摘要：
+- calculator required = [expression]，expression 推断为 string。
+- file_reader required = [path]，max_chars 推断为 integer，default=2000。
+- local_file_search required = [query]，file_types 推断为 array，items=string，top_k default=5。
+- table_analyzer required = [path]，max_rows_preview integer default=5，describe boolean default=true。
+- format_converter required = [text, target_format]，output_filename string 可选。
+结论：推断结果符合 Skill 函数签名。
+
+4. config 默认模式回归
+命令：
+/opt/conda/envs/wws-agent/bin/python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --export_schema --schema_source config --outdir ../outputs/B3_schema_config_regression_fix3_1
+结果摘要：
+- schema_source: config
+- status: success
+- schema_audit_summary: aligned_tools=5, warning_tools=0
+结论：原 tools.yaml 生成方式仍可用。
+
+5. merged 模式验证
+命令：
+/opt/conda/envs/wws-agent/bin/python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --export_schema --schema_source merged --outdir ../outputs/B3_schema_merged_fix3_1
+结果摘要：
+- schema_source: merged
+- status: success
+- schema_audit_summary: aligned_tools=5, warning_tools=0
+结论：可以用函数签名生成参数结构，同时保留 tools.yaml 的参数说明。
+
+6. tool_calls 执行回归
+命令：
+/opt/conda/envs/wws-agent/bin/python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --tool_calls ../data/messages/ai_message_with_tool_calls.json --execute --outdir ../outputs/B3_execute_regression_fix3_1
+结果摘要：
+- tool_messages: [(file_reader, success)]
+结论：扩展一没有破坏 B3 原有执行工具能力。
+
+7. B1 integrated 回归
+命令：
+/opt/conda/envs/wws-agent/bin/python b1_agent_runtime.py --input ../data/runtime_input_3.json --tools_config ../configs/tools.yaml --memory_config ../configs/memory.yaml --model_config ../configs/model.yaml --llm_mode mock --outdir ../outputs/B1_b3_schema_regression_fix3_1
+结果摘要：
+- b1_status: success
+- schema_source: config
+- schema_audit_summary: aligned_tools=5, warning_tools=0
+- tool_rounds: 1
+结论：B1 调用 B3 的旧函数签名保持兼容，完整 Agent 链路未受影响。
+
+七、输出文件
+- agent/outputs/B3_schema_inferred_fix3_1/tools_schema.json
+- agent/outputs/B3_schema_inferred_fix3_1/tool_schema_report.json
+- agent/outputs/B3_schema_inferred_fix3_1/tool_schema_audit.json
+- agent/outputs/B3_schema_merged_fix3_1/tools_schema.json
+- agent/outputs/B3_schema_merged_fix3_1/tool_schema_report.json
+- agent/outputs/B3_schema_merged_fix3_1/tool_schema_audit.json
+- agent/outputs/B3_schema_config_regression_fix3_1/tools_schema.json
+- agent/outputs/B3_execute_regression_fix3_1/tool_messages.json
+- agent/outputs/B1_b3_schema_regression_fix3_1/trace.json
+
+八、最终结论
+B3 扩展一已经完成：系统现在支持从 Python Skill 函数签名自动生成 tools_schema，也能生成 tools.yaml 与真实函数签名的一致性审计报告。默认 config 模式保持原行为，B1/full demo 无需修改即可继续运行；inferred 和 merged 模式可用于个人演示和验收展示。
+
+九、下一步
+B3 扩展二建议继续实现“可恢复错误有限重试”：在 tool_call args 为 JSON 字符串、数字字符串、参数名前后空格、路径前后空格等场景下自动修复并重试一次，同时在 tool_call_log.jsonl 中记录 recovery_attempted / recovered / recovery_actions。

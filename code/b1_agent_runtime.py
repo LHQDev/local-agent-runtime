@@ -52,6 +52,12 @@ def _validate_runtime_input(payload: dict) -> dict:
         payload.setdefault("use_global_memory", False)
         if not isinstance(payload["use_global_memory"], bool):
             raise ValueError("use_global_memory must be boolean")
+        retrieval_mode = payload.setdefault("memory_retrieval_mode", "manual")
+        if retrieval_mode not in {"manual", "keyword", "vector"}:
+            raise ValueError("memory_retrieval_mode must be manual, keyword, or vector")
+        memory_top_k = payload.setdefault("memory_top_k", 3)
+        if not isinstance(memory_top_k, int) or isinstance(memory_top_k, bool) or memory_top_k <= 0:
+            raise ValueError("memory_top_k must be a positive integer")
     return payload
 
 
@@ -144,17 +150,41 @@ def run_agent(
         if not tools_config or not memory_config or not model_config:
             raise ValueError("integrated mode requires tools_config, memory_config, and model_config")
         from b3_tool_layer import execute_tool_calls, get_tools_schema
-        from b5_memory import load_memory
+        from b5_memory import load_memory, search_memory_topk, search_memory_vector_topk
 
         tools_file = Path(tools_config).resolve()
         memory_file = Path(memory_config).resolve()
         model_file = Path(model_config).resolve()
+        retrieval = None
+        selected_memory_ids = list(runtime["selected_memory_ids"])
+        load_global_memory = runtime["use_global_memory"]
+        if runtime["memory_retrieval_mode"] == "keyword":
+            retrieval = search_memory_topk(
+                str(memory_file),
+                runtime["user_input"],
+                runtime["memory_top_k"],
+                runtime["use_global_memory"],
+            )
+            retrieved_ids = [item["memory_id"] for item in retrieval["retrieval_results"]]
+            selected_memory_ids = list(dict.fromkeys(retrieved_ids + selected_memory_ids))
+            load_global_memory = False
+        elif runtime["memory_retrieval_mode"] == "vector":
+            retrieval = search_memory_vector_topk(
+                str(memory_file),
+                runtime["user_input"],
+                runtime["memory_top_k"],
+                runtime["use_global_memory"],
+            )
+            retrieved_ids = [item["memory_id"] for item in retrieval["retrieval_results"]]
+            selected_memory_ids = list(dict.fromkeys(retrieved_ids + selected_memory_ids))
+            load_global_memory = False
         selected_memory = load_memory(
             str(memory_file),
-            runtime["selected_memory_ids"],
-            runtime["use_global_memory"],
+            selected_memory_ids,
+            load_global_memory,
             runtime["user_input"],
             str(output_dir),
+            retrieval,
         )
         tools_schema = get_tools_schema(str(tools_file), runtime["toolset"], str(output_dir))
         mode = llm_mode or _default_llm_mode(model_file)
@@ -278,6 +308,13 @@ def run_agent(
         "turns": turns,
         "final_answer_path": "final_answer.md",
         "memory_save": memory_save,
+        "memory_retrieval": {
+            "mode": runtime.get("memory_retrieval_mode", "fixture" if execution_mode == "fixture" else "manual"),
+            "top_k": runtime.get("memory_top_k"),
+            "use_global_memory": runtime.get("use_global_memory"),
+            "selected_ids": [item.get("memory_id") for item in selected_memory.get("selected_memory_docs", [])],
+            "status": selected_memory.get("status"),
+        },
         "warnings": warnings,
         "error": terminal_error,
     }
@@ -332,6 +369,7 @@ def run_agent(
                 "tool_rounds_used": tool_rounds,
                 "llm_call_count": llm_calls,
                 "elapsed_ms": result["elapsed_ms"],
+                "memory_retrieval_mode": runtime.get("memory_retrieval_mode", "manual"),
             },
             output_dir / "runtime_log.jsonl",
         )

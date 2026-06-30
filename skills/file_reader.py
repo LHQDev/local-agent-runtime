@@ -4,7 +4,6 @@ from skills import resolve_data_path
 
 
 def file_reader(path: str, max_chars: int = 2000, *, data_root: str | None = None) -> dict:
-    """Read a UTF-8 txt/md file under data_root with bounded returned content."""
     if not isinstance(max_chars, int) or isinstance(max_chars, bool) or max_chars <= 0:
         raise ValueError("max_chars must be a positive integer")
     source, root = resolve_data_path(path, data_root)

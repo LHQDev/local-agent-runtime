@@ -97,7 +97,7 @@ B2 和 B3 使用以下 JSON 对象记录一次 Skill 执行：
 
 | 参数 | 说明 |
 |---|---|
-| `--skill` | Skill 名称：基础为 `calculator`、`file_reader`、`local_file_search`、`table_analyzer`、`format_converter`；扩展为 `read_then_convert`、`python_sandbox`。 |
+| `--skill` | Skill 名称：`calculator`、`file_reader`、`local_file_search`、`table_analyzer` 或 `format_converter`。 |
 | `--input` | 对应 Skill 的 JSON 输入文件。顶层必须是 JSON 对象。 |
 | `--outdir` | B2 输出目录。 |
 | `--data_root` | 可选的数据根目录；未提供时使用项目的 `data/`。 |
@@ -111,8 +111,6 @@ B2 和 B3 使用以下 JSON 对象记录一次 Skill 执行：
 | local_file_search | `data/tool_inputs/tool_input_file_search.json` | `query`、`root_dir`、`file_types`、`top_k`。 | `tool_input_file_search_error.json` |
 | table_analyzer | `data/tool_inputs/tool_input_table_analyzer.json` | `path`：CSV/TSV 路径；`max_rows_preview`；`describe`。 | `tool_input_table_analyzer_error.json` |
 | format_converter | `data/tool_inputs/tool_input_format_converter.json` | `text`；`target_format`：`markdown` 或 `json`；可选 `output_filename`。 | `tool_input_format_converter_error.json` |
-| read_then_convert | `data/tool_inputs/tool_input_read_then_convert.json` | `path`；`target_format`；`max_chars`；可选 `output_filename`。 | `tool_input_read_then_convert_error.json` |
-| python_sandbox | `data/tool_inputs/tool_input_python_sandbox.json` | `code`；`timeout_seconds`；`max_output_chars`。 | `tool_input_python_sandbox_error.json` |
 
 文件类 Skill 的相对路径以 `data/` 为根。例如 `docs/agent_intro.txt` 实际对应 `data/docs/agent_intro.txt`。
 
@@ -124,16 +122,6 @@ python b2_run_skill.py --skill file_reader --input ../data/tool_inputs/tool_inpu
 python b2_run_skill.py --skill local_file_search --input ../data/tool_inputs/tool_input_file_search.json --outdir ../outputs/B2_skills
 python b2_run_skill.py --skill table_analyzer --input ../data/tool_inputs/tool_input_table_analyzer.json --outdir ../outputs/B2_skills
 python b2_run_skill.py --skill format_converter --input ../data/tool_inputs/tool_input_format_converter.json --outdir ../outputs/B2_skills
-python b2_run_skill.py --skill read_then_convert --input ../data/tool_inputs/tool_input_read_then_convert.json --outdir ../outputs/B2_skills
-python b2_run_skill.py --skill python_sandbox --input ../data/tool_inputs/tool_input_python_sandbox.json --outdir ../outputs/B2_skills
-```
-
-扩展工具集在 B3 中使用 `extended_tools` 导出和调用：
-
-```bash
-python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset extended_tools --export_schema --outdir ../outputs/B3_tools/extended
-python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset extended_tools --tool_calls ../data/messages/b3_tool_call_read_then_convert_valid.json --execute --outdir ../outputs/B3_tools/read_convert
-python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset extended_tools --tool_calls ../data/messages/b3_tool_call_python_sandbox_valid.json --execute --outdir ../outputs/B3_tools/python_sandbox
 ```
 
 ### 3.4 B2 输出
@@ -145,11 +133,9 @@ python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset extended_
 | `outputs/B2_skills/local_file_search_result.json` | JSON 对象（SkillResult） | 文件搜索结果；每项包含路径、匹配分数和命中片段。 |
 | `outputs/B2_skills/table_analyzer_result.json` | JSON 对象（SkillResult） | 表格行列数、列名、预览和数值列统计。 |
 | `outputs/B2_skills/format_converter_result.json` | JSON 对象（SkillResult） | 转换后的 Markdown 或 JSON 文本，以及生成文件路径。 |
-| `outputs/B2_skills/read_then_convert_result.json` | JSON 对象（SkillResult） | 读取本地文本后转换格式并生成文件。 |
-| `outputs/B2_skills/python_sandbox_result.json` | JSON 对象（SkillResult） | 受限 Python 代码执行结果、stdout/stderr、超时和截断状态。 |
 | `outputs/B2_skills/skill_run_log.jsonl` | JSONL | B2 运行历史；每行记录时间、Skill、状态、结果路径和耗时。 |
 
-同一个 Skill 再次运行时会覆盖对应的 `*_result.json`；日志采用追加写入。异常样例被正常捕获并写入 error SkillResult，CLI 仍返回 0。错误对象包含 `type`、`code`、`message`，常见 `code` 包括 `INVALID_ARGUMENT`、`FILE_NOT_FOUND`、`UNSUPPORTED_FORMAT`、`PATH_ESCAPE`、`TIMEOUT` 和 `EXECUTION_ERROR`。
+同一个 Skill 再次运行时会覆盖对应的 `*_result.json`；日志采用追加写入。异常样例被正常捕获并写入 error SkillResult，CLI 仍返回 0。
 
 ## 4. B3：Tools Schema 与工具执行
 
@@ -164,6 +150,11 @@ python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset extended_
 | `data/messages/b3_tool_call_format_converter_valid.json` | 正常 format_converter 调用样例，验证 B3 注入 `output_dir` 并生成文件。 |
 | `data/messages/b3_tool_call_unknown_tool.json` | 未知工具错误样例。 |
 | `data/messages/b3_tool_call_missing_required.json` | 缺少必填参数错误样例。 |
+| `data/messages/b3_tool_call_recoverable_errors.json` | B3 扩展二样例，包含参数名前后空格、数字字符串、布尔字符串、数组 JSON 字符串、args JSON 字符串等可恢复错误。 |
+| `data/messages/b3_tool_call_unrecoverable_errors.json` | B3 扩展二样例，包含缺少必填参数和未知工具等不可恢复错误。 |
+| `data/messages/b3_tool_call_cache_repeated.json` | B3 扩展三样例，包含 calculator、file_reader、table_analyzer 的重复 tool call，用于验证同批次缓存命中和参数顺序无关的缓存 key。 |
+| `data/messages/b3_tool_call_stats_batch.json` | B3 扩展四样例，包含 10 条混合成功/失败 tool call，用于验证调用次数、失败率、平均耗时和按工具聚合统计。 |
+| `data/messages/b3_schema_accuracy_batch.json` | B3 扩展五样例，包含 5 个用户任务、3 种 schema 描述版本和对应模型 tool_call 输出，用于比较工具调用准确率。 |
 
 B3 会根据 Skill 函数签名自动注入 data_root 和 output_dir；前者用于读取文件类Skill定位输入文件夹data/，后者用于format_converter输出生成文件。
 
@@ -173,6 +164,15 @@ B3 会根据 Skill 函数签名自动注入 data_root 和 output_dir；前者用
 ```bash
 python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --export_schema --outdir ../outputs/B3_tools
 ```
+
+B3 扩展一：自动从 Python 函数签名生成或合并 tools_schema。`--schema_source config` 为默认值，完全使用 `tools.yaml`；`inferred` 使用 Skill 函数签名和类型注解推断参数；`merged` 使用函数签名确定参数和 required，同时保留 `tools.yaml` 中的人工描述。
+```bash
+python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --export_schema --schema_source inferred --outdir ../outputs/B3_schema_inferred_fix3_1
+python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --export_schema --schema_source merged --outdir ../outputs/B3_schema_merged_fix3_1
+```
+
+自动 schema 导出会额外生成 `tool_schema_audit.json`，用于检查 `tools.yaml` 与真实 Python 函数签名是否一致，包括缺失参数、多余参数、类型不一致、required 不一致和由 B3 自动注入的 `data_root` / `output_dir`。
+
 执行tool_calls:
 ```bash
 python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --tool_calls ../data/messages/ai_message_with_tool_calls.json --execute --outdir ../outputs/B3_tools
@@ -185,16 +185,53 @@ python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_too
 python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --tool_calls ../data/messages/b3_tool_call_missing_required.json --execute --outdir ../outputs/B3_tools/missing_required
 ```
 
-错误样例不会让 CLI 崩溃；错误会写入 `tool_messages.json` 和 `tool_call_log.jsonl` 中的 `status=error` SkillResult。
+B3 扩展二：可恢复错误有限重试。默认开启恢复，会在执行前按 schema 修复轻微格式错误；`--disable_recovery` 可关闭该功能做对照实验。
+```bash
+python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --tool_calls ../data/messages/b3_tool_call_recoverable_errors.json --execute --outdir ../outputs/B3_recoverable_json_args_fix3_2
+python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --tool_calls ../data/messages/b3_tool_call_unrecoverable_errors.json --execute --outdir ../outputs/B3_unrecoverable_fix3_2
+python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --tool_calls ../data/messages/b3_tool_call_recoverable_errors.json --execute --disable_recovery --outdir ../outputs/B3_recovery_disabled_fix3_2
+```
+
+可恢复范围包括：`args` 为 JSON 字符串、参数名前后空格、工具名前后空格、字符串数字转 integer/number、字符串 true/false 转 boolean、数组或对象 JSON 字符串解析、路径等字符串参数去除首尾空格。缺少必填参数和未知工具不会被猜测修复。错误样例不会让 CLI 崩溃；错误会写入 `tool_messages.json` 和 `tool_call_log.jsonl` 中的 `status=error` SkillResult。
+
+B3 扩展三：tool_call 结果缓存。默认开启缓存，只缓存 `status=success` 的 SkillResult；缓存 key 由工具名和规范化后的参数 JSON 生成，因此参数顺序不同但语义相同的调用会命中同一个缓存。`--disable_cache` 可关闭缓存做对照实验；`--cache_dir` 可指定跨运行共享的缓存目录。
+```bash
+python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --tool_calls ../data/messages/b3_tool_call_cache_repeated.json --execute --outdir ../outputs/B3_cache_repeated_fix3_3
+python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --tool_calls ../data/messages/b3_tool_call_cache_repeated.json --execute --disable_cache --outdir ../outputs/B3_cache_disabled_fix3_3
+python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --tool_calls ../data/messages/b3_tool_call_cache_repeated.json --execute --cache_dir ../outputs/B3_shared_cache_fix3_3 --outdir ../outputs/B3_cache_shared_first_fix3_3
+python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --tool_calls ../data/messages/b3_tool_call_cache_repeated.json --execute --cache_dir ../outputs/B3_shared_cache_fix3_3 --outdir ../outputs/B3_cache_shared_second_fix3_3
+```
+
+缓存执行记录写入 `tool_call_log.jsonl` 的 `cache` 字段，包括 `enabled`、`hit`、`cache_key` 和 `cache_path`。默认缓存目录是当前 `outdir/tool_cache/`；指定 `--cache_dir` 后可在多次运行之间复用缓存。
+
+B3 扩展四：工具调用统计。执行 tool calls 时会自动生成 `tool_stats_report.json`，统计整体和每个工具的调用次数、成功数、失败数、失败率、平均/最小/最大耗时，并附带缓存命中和恢复成功次数。也可以用 `--stats_report --stats_from` 从已有 `tool_call_log.jsonl` 重新生成统计报告。
+```bash
+python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --tool_calls ../data/messages/b3_tool_call_stats_batch.json --execute --outdir ../outputs/B3_stats_batch_fix3_4
+python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --stats_report --stats_from ../outputs/B3_stats_batch_fix3_4/tool_call_log.jsonl --outdir ../outputs/B3_stats_from_log_fix3_4
+```
+
+统计样例 `b3_tool_call_stats_batch.json` 包含 10 条调用：5 条成功、5 条失败。预期总体统计为 `total_calls=10`、`success_count=5`、`error_count=5`、`failure_rate=0.5`；按工具统计中 calculator、file_reader、local_file_search、table_analyzer 各 2 次调用且失败率 0.5，format_converter 成功率 100%，未知工具 web_search 失败率 1.0。
+
+B3 扩展五：比较不同 `tools_schema` 描述对模型工具调用准确率的影响。`--schema_experiment` 会基于同一份工具 schema 生成 `clear`、`concise`、`ambiguous` 三种描述版本，并使用批量样例中的模型 tool_call 输出计算工具名准确率、参数准确率、完整调用准确率和解析错误率。样例中的预测是 fixture，可将真实 B4/模型生成的 AIMessage tool_calls 填入同一 JSON 结构后复用评测。
+```bash
+python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset basic_tools --schema_experiment --experiment_batch ../data/messages/b3_schema_accuracy_batch.json --outdir ../outputs/B3_schema_accuracy_fix3_5
+```
+
+扩展五样例预期结果：`clear` 的 `exact_call_accuracy=1.0`，`concise=0.6`，`ambiguous=0.2`；报告会标记最佳 schema 版本，并输出每个 case 的 expected/predicted 对照。
 
 ### 4.3 B3 输出
 
 | 输出文件 | 格式 | 说明 |
 |---|---|---|
 | `outputs/B3_tools/tools_schema.json` | JSON 数组 | 当前 OpenAI 风格的函数工具说明schema；`x-returns` 描述工具返回值。 |
-| `outputs/B3_tools/tool_schema_report.json` | JSON 对象 | schema 导出报告，包含 toolset、工具数量和工具名称列表。 |
+| `outputs/B3_tools/tool_schema_report.json` | JSON 对象 | schema 导出报告，包含 toolset、工具数量、schema_source 和 schema_audit_summary。 |
+| `outputs/B3_tools/tool_schema_audit.json` | JSON 对象 | B3 扩展一输出，记录每个工具的配置参数、函数签名推断参数、差异项和自动注入参数。 |
 | `outputs/B3_tools/tool_messages.json` | JSON 数组 | 本次执行生成的 ToolMessage 列表。 |
-| `outputs/B3_tools/tool_call_log.jsonl` | JSONL | 每个 tool call 的完整执行记录，含未转义 SkillResult、状态、参数和耗时。 |
+| `outputs/B3_tools/tool_call_log.jsonl` | JSONL | 每个 tool call 的完整执行记录，含未转义 SkillResult、状态、参数、耗时、B3 扩展二的 `recovery` 修复记录和 B3 扩展三的 `cache` 命中记录。 |
+| `outputs/B3_tools/tool_cache/*.json` | JSON 对象 | 默认缓存目录，保存成功 tool call 的缓存 key、工具名、规范化参数、SkillResult 和创建时间；使用 `--cache_dir` 时写入指定目录。 |
+| `outputs/B3_tools/tool_stats_report.json` | JSON 对象 | B3 扩展四输出，包含 overall 总体统计和 by_tool 按工具统计：调用次数、成功/失败数、失败率、平均/最小/最大耗时、缓存命中率和恢复成功次数。 |
+| `outputs/B3_tools/schema_accuracy_report.json` | JSON 对象 | B3 扩展五输出，包含不同 schema 描述版本的 tool_name_accuracy、required_args_accuracy、exact_call_accuracy、parse_error_rate 和逐 case 对比。 |
+| `outputs/B3_tools/schema_variants/*.json` | JSON 数组 | B3 扩展五输出，保存 clear、concise、ambiguous 等 schema 描述版本，便于和模型实际输出对应归档。 |
 
 schema/report/tool messages 会被最近一次运行覆盖；tool-call 日志追加写入。
 
@@ -329,6 +366,8 @@ B1 支持两种明确的执行模式：`fixture` 用于完全隔离的个人演�
 | `data/runtime_input_3.json` | local_file_search 任务。 |
 | `data/runtime_input_4.json` | table_analyzer 任务。 |
 | `data/runtime_input_5.json` | format_converter 任务。 |
+| `data/runtime_input_b5_auto_memory.json` | B5 自动检索 memory 集成任务，使用 `memory_retrieval_mode=vector` 自动召回相关记忆。 |
+| `data/runtime_input_b5_keyword_memory.json` | B5 自动检索 memory 集成任务，使用 `memory_retrieval_mode=keyword` 回归关键词召回链路。 |
 | `configs/tools.yaml` | 传给 B3，确定可用工具及数据根目录。 |
 | `configs/memory.yaml` | 传给 B5，确定 memory 路径和长度上限。 |
 | `configs/model.yaml` | 统一真实模型配置。 |
@@ -357,6 +396,15 @@ python b1_agent_runtime.py --input ../data/b1_fixtures/b1_fixture_input.json --o
 python b1_agent_runtime.py --input ../data/runtime_input.json --tools_config ../configs/tools.yaml --memory_config ../configs/memory.yaml --model_config ../configs/model.yaml --llm_mode mock --outdir ../outputs/B1_runtime
 ```
 
+B5 自动 memory 检索集成演示：
+
+```bash
+python b1_agent_runtime.py --input ../data/runtime_input_b5_auto_memory.json --tools_config ../configs/tools.yaml --memory_config ../configs/memory.yaml --model_config ../configs/model.yaml --llm_mode mock --outdir ../outputs/B1_b5_auto_memory
+python b1_agent_runtime.py --input ../data/runtime_input_b5_keyword_memory.json --tools_config ../configs/tools.yaml --memory_config ../configs/memory.yaml --model_config ../configs/model.yaml --llm_mode mock --outdir ../outputs/B1_b5_keyword_memory
+```
+
+integrated 输入可选字段：`memory_retrieval_mode` 默认为 `manual`，也可设为 `keyword` 或 `vector`；`memory_top_k` 控制自动召回数量；`use_global_memory` 在自动检索模式下表示是否把 global memory 纳入候选集合。自动检索命中后，B1 会把召回的 memory_id 交给 B5 `load_memory` 注入 SystemMessage，并在 `selected_memory.json` 和 `trace.json.memory_retrieval` 中记录结果。
+
 该命令以 B1 为入口真实调用 B3、B4、B5，但 LLM 使用mock；正式全系统演示推荐使用下一节的真实模型 full demo，或将'--llm_mode mock'改为'--llm_mode prompt_json'。
 
 ### 7.4 B1 输出
@@ -378,7 +426,7 @@ fixture模式只生成以上三个文件，不生成 runtime log、memory文档�
 | `outputs/B1_runtime/messages.json` | JSON 数组 | 完整消息序列，顶层固定为数组。 |
 | `outputs/B1_runtime/trace.json` | JSON 对象 | 运行状态、工具轮次、LLM 次数、每轮 AI/ToolMessage、memory 保存状态和错误。 |
 | `outputs/B1_runtime/final_answer.md` | Markdown | 最终给用户的回答。 |
-| `outputs/B1_runtime/selected_memory.json` | JSON 对象 | B1 调用 B5 后保存的 memory 选择结果。 |
+| `outputs/B1_runtime/selected_memory.json` | JSON 对象 | B1 调用 B5 后保存的 memory 选择结果；自动检索模式会包含 `retrieval_mode`、`top_k` 和 `retrieval_results`。 |
 | `outputs/B1_runtime/tools_schema.json` | JSON 数组 | B1 调用 B3 后保存的当前工具 schema。 |
 | `outputs/B1_runtime/tool_schema_report.json` | JSON 对象 | 当前 toolset 的 schema 摘要。 |
 | `outputs/B1_runtime/tool_messages.json` | JSON 数组 | 本次 Agent 运行累计产生的 ToolMessage。 |

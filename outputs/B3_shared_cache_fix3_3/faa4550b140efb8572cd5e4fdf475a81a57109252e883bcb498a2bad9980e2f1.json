@@ -1,0 +1,25 @@
+{
+  "cache_key": "faa4550b140efb8572cd5e4fdf475a81a57109252e883bcb498a2bad9980e2f1",
+  "name": "file_reader",
+  "args": {
+    "path": "docs/agent_intro.txt",
+    "max_chars": 2000
+  },
+  "skill_result": {
+    "skill_name": "file_reader",
+    "status": "success",
+    "input": {
+      "path": "docs/agent_intro.txt",
+      "max_chars": 2000
+    },
+    "output": {
+      "content": "Agent 系统通常由模型、工具、记忆和执行循环组成。\n工具调用让模型能够读取本地文件、执行计算，并把结果用于后续回答。\nMemory 为 Agent 提供全局知识和历史对话上下文。\n",
+      "num_chars": 92,
+      "source": "docs/agent_intro.txt",
+      "truncated": false
+    },
+    "error": null,
+    "latency_ms": 0.399
+  },
+  "created_at": "2026-06-28T22:36:41+08:00"
+}

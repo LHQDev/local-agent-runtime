@@ -1,0 +1,80 @@
+{
+  "conversation_id": "conv_long_001",
+  "execution_mode": "integrated",
+  "status": "success",
+  "toolset": "basic_tools",
+  "max_turns": 3,
+  "tool_rounds_used": 2,
+  "llm_call_count": 4,
+  "turns": [
+    {
+      "turn_index": 1,
+      "status": "success",
+      "tool_calls": [
+        {
+          "name": "file_reader",
+          "args": {
+            "path": "docs/sample_1.txt"
+          }
+        }
+      ],
+      "latency_ms": 101
+    },
+    {
+      "turn_index": 2,
+      "status": "success",
+      "tool_calls": [
+        {
+          "name": "file_reader",
+          "args": {
+            "path": "docs/sample_2.txt"
+          }
+        }
+      ],
+      "latency_ms": 102
+    },
+    {
+      "turn_index": 3,
+      "status": "success",
+      "tool_calls": [
+        {
+          "name": "file_reader",
+          "args": {
+            "path": "docs/sample_3.txt"
+          }
+        }
+      ],
+      "latency_ms": 103
+    },
+    {
+      "turn_index": 4,
+      "status": "success",
+      "tool_calls": [
+        {
+          "name": "file_reader",
+          "args": {
+            "path": "docs/sample_4.txt"
+          }
+        }
+      ],
+      "latency_ms": 104
+    },
+    {
+      "turn_index": 5,
+      "status": "success",
+      "tool_calls": [
+        {
+          "name": "file_reader",
+          "args": {
+            "path": "docs/sample_5.txt"
+          }
+        }
+      ],
+      "latency_ms": 105
+    }
+  ],
+  "warnings": [
+    "long memory should be compressed"
+  ],
+  "error": null
+}
