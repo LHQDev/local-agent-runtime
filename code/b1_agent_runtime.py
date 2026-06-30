@@ -52,6 +52,13 @@ def _validate_runtime_input(payload: dict) -> dict:
         payload.setdefault("use_global_memory", False)
         if not isinstance(payload["use_global_memory"], bool):
             raise ValueError("use_global_memory must be boolean")
+        # 组员新增: memory retrieval 字段默认值
+        payload.setdefault("memory_retrieval_mode", "manual")
+        if payload["memory_retrieval_mode"] not in {"manual", "keyword", "vector"}:
+            raise ValueError("memory_retrieval_mode must be manual, keyword, or vector")
+        payload.setdefault("memory_top_k", 5)
+        if not isinstance(payload["memory_top_k"], int) or isinstance(payload["memory_top_k"], bool) or payload["memory_top_k"] < 1:
+            raise ValueError("memory_top_k must be a positive integer")
     # 新增: turns 字段校验
     turns = payload.setdefault("turns", [])
     if not isinstance(turns, list):
@@ -216,73 +223,12 @@ def _run_single_turn(
     *,
     raise_on_error: bool = True,
 ) -> dict:
-    started = perf_counter()
-    input_file = Path(input_path).resolve()
-    output_dir = Path(outdir).resolve()
-    output_dir.mkdir(parents=True, exist_ok=True)
-    runtime = _validate_runtime_input(read_json(input_file))
-    print(f"user_input: {runtime['user_input']}")
-    execution_mode = runtime["execution_mode"]
-    prompt_path = resolve_from_file(runtime["system_prompt_path"], input_file)
-    system_prompt = read_text(prompt_path).strip()
-    fixture_data = None
-    tools_file = memory_file = model_file = None
-    if execution_mode == "fixture":
-        fixture_data = _load_fixture_inputs(input_file, runtime)
-        selected_memory = fixture_data["selected_memory"]
-        tools_schema = fixture_data["tools_schema"]
-        mode = "fixture"
-    else:
-        if not tools_config or not memory_config or not model_config:
-            raise ValueError("integrated mode requires tools_config, memory_config, and model_config")
-        from b3_tool_layer import execute_tool_calls, get_tools_schema
-        from b5_memory import load_memory, search_memory_topk, search_memory_vector_topk
+    """Run a single turn of the Agent loop starting from a HumanMessage.
 
-        tools_file = Path(tools_config).resolve()
-        memory_file = Path(memory_config).resolve()
-        model_file = Path(model_config).resolve()
-        retrieval = None
-        selected_memory_ids = list(runtime["selected_memory_ids"])
-        load_global_memory = runtime["use_global_memory"]
-        if runtime["memory_retrieval_mode"] == "keyword":
-            retrieval = search_memory_topk(
-                str(memory_file),
-                runtime["user_input"],
-                runtime["memory_top_k"],
-                runtime["use_global_memory"],
-            )
-            retrieved_ids = [item["memory_id"] for item in retrieval["retrieval_results"]]
-            selected_memory_ids = list(dict.fromkeys(retrieved_ids + selected_memory_ids))
-            load_global_memory = False
-        elif runtime["memory_retrieval_mode"] == "vector":
-            retrieval = search_memory_vector_topk(
-                str(memory_file),
-                runtime["user_input"],
-                runtime["memory_top_k"],
-                runtime["use_global_memory"],
-            )
-            retrieved_ids = [item["memory_id"] for item in retrieval["retrieval_results"]]
-            selected_memory_ids = list(dict.fromkeys(retrieved_ids + selected_memory_ids))
-            load_global_memory = False
-        selected_memory = load_memory(
-            str(memory_file),
-            selected_memory_ids,
-            load_global_memory,
-            runtime["user_input"],
-            str(output_dir),
-            retrieval,
-        )
-        tools_schema = get_tools_schema(str(tools_file), runtime["toolset"], str(output_dir))
-        mode = llm_mode or _default_llm_mode(model_file)
-    memory_context = _memory_context(selected_memory)
-    if memory_context:
-        system_prompt = f"{system_prompt}\n\n{memory_context}"
-    messages = [
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": runtime["user_input"]},
-    ]
-    tool_rounds = 0
-    llm_calls = 0
+    Returns a dict with keys: messages, tool_rounds, llm_calls, turns,
+    final_answer, status, terminal_error, all_tool_messages.
+    """
+    messages.append({"role": "user", "content": user_input})
     turns = []
     all_tool_messages = []
     final_answer = ""
@@ -752,12 +698,38 @@ def run_agent(
         tools_file = Path(tools_config).resolve()
         memory_file = Path(memory_config).resolve()
         model_file = Path(model_config).resolve()
+        retrieval = None
+        selected_memory_ids = list(runtime["selected_memory_ids"])
+        load_global_memory = runtime["use_global_memory"]
+        if runtime.get("memory_retrieval_mode") == "keyword":
+            from b5_memory import search_memory_topk
+            retrieval = search_memory_topk(
+                str(memory_file),
+                runtime["user_input"],
+                runtime.get("memory_top_k", 5),
+                runtime["use_global_memory"],
+            )
+            retrieved_ids = [item["memory_id"] for item in retrieval["retrieval_results"]]
+            selected_memory_ids = list(dict.fromkeys(retrieved_ids + selected_memory_ids))
+            load_global_memory = False
+        elif runtime.get("memory_retrieval_mode") == "vector":
+            from b5_memory import search_memory_vector_topk
+            retrieval = search_memory_vector_topk(
+                str(memory_file),
+                runtime["user_input"],
+                runtime.get("memory_top_k", 5),
+                runtime["use_global_memory"],
+            )
+            retrieved_ids = [item["memory_id"] for item in retrieval["retrieval_results"]]
+            selected_memory_ids = list(dict.fromkeys(retrieved_ids + selected_memory_ids))
+            load_global_memory = False
         selected_memory = load_memory(
             str(memory_file),
-            runtime["selected_memory_ids"],
-            runtime["use_global_memory"],
+            selected_memory_ids,
+            load_global_memory,
             runtime["user_input"],
             str(output_dir),
+            retrieval,
         )
         tools_schema = get_tools_schema(str(tools_file), runtime["toolset"], str(output_dir))
         mode = llm_mode or _default_llm_mode(model_file)
