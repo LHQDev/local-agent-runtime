@@ -7,7 +7,7 @@
 | 模块 | 入口文件 | 职责 |
 |---|---|---|
 | B1 | `code/b1_agent_runtime.py` | Agent 总控、消息管理、循环控制和产物汇总。 |
-| B2 | `code/b2_run_skill.py` | 独立运行五个基础 Skill。 |
+| B2 | `code/b2_run_skill.py` | 独立运行五个基础 Skill，并提供两个扩展 Skill。 |
 | B3 | `code/b3_tool_layer.py` | 生成 tools schema，校验并执行 tool calls。 |
 | B4 | `code/b4_local_agent_llm.py` | 使用 mock 或本地 LLM 生成标准 AIMessage，不执行工具。 |
 | B5 | `code/b5_memory.py` | 查找、截断、保存 memory 文档并维护索引。 |
@@ -53,7 +53,7 @@ B2 和 B3 使用以下 JSON 对象记录一次 Skill 执行：
 }
 ```
 
-失败时 `status` 为 `error`、`output` 为 `null`，`error` 包含异常类型和错误信息。
+失败时 `status` 为 `error`、`output` 为 `null`，`error` 包含异常类型、错误码和错误信息。当前通用错误码包括 `INVALID_ARGUMENT`、`UNSUPPORTED_FORMAT`、`PATH_ESCAPE`、`FILE_NOT_FOUND`、`PERMISSION_DENIED`、`TIMEOUT` 和 `EXECUTION_ERROR`。
 
 ### 2.2 AIMessage
 
@@ -93,11 +93,13 @@ B2 和 B3 使用以下 JSON 对象记录一次 Skill 执行：
 
 入口：`code/b2_run_skill.py`
 
+B2 的基础验收工具集包含 `calculator`、`file_reader`、`local_file_search`、`table_analyzer`、`format_converter` 五个 Skill。扩展部分在不改变基础命令入口的前提下，增加 `read_then_convert` 和 `python_sandbox` 两个 Skill，并同步注册到 B3 的 `extended_tools` 工具集，便于后续被 Agent 以 tool call 方式调用。
+
 ### 3.1 通用命令行输入
 
 | 参数 | 说明 |
 |---|---|
-| `--skill` | Skill 名称：`calculator`、`file_reader`、`local_file_search`、`table_analyzer` 或 `format_converter`。 |
+| `--skill` | Skill 名称：`calculator`、`file_reader`、`local_file_search`、`table_analyzer`、`format_converter`、`read_then_convert` 或 `python_sandbox`。 |
 | `--input` | 对应 Skill 的 JSON 输入文件。顶层必须是 JSON 对象。 |
 | `--outdir` | B2 输出目录。 |
 | `--data_root` | 可选的数据根目录；未提供时使用项目的 `data/`。 |
@@ -111,10 +113,14 @@ B2 和 B3 使用以下 JSON 对象记录一次 Skill 执行：
 | local_file_search | `data/tool_inputs/tool_input_file_search.json` | `query`、`root_dir`、`file_types`、`top_k`。 | `tool_input_file_search_error.json` |
 | table_analyzer | `data/tool_inputs/tool_input_table_analyzer.json` | `path`：CSV/TSV 路径；`max_rows_preview`；`describe`。 | `tool_input_table_analyzer_error.json` |
 | format_converter | `data/tool_inputs/tool_input_format_converter.json` | `text`；`target_format`：`markdown` 或 `json`；可选 `output_filename`。 | `tool_input_format_converter_error.json` |
+| read_then_convert | `data/tool_inputs/tool_input_read_then_convert.json` | `path`、`target_format`、`max_chars`、`output_filename`。 | `tool_input_read_then_convert_error.json` |
+| python_sandbox | `data/tool_inputs/tool_input_python_sandbox.json` | `code`、`timeout_seconds`、`max_output_chars`。 | `tool_input_python_sandbox_error.json` |
 
 文件类 Skill 的相对路径以 `data/` 为根。例如 `docs/agent_intro.txt` 实际对应 `data/docs/agent_intro.txt`。
 
 ### 3.3 演示命令
+
+基础 Skill：
 
 ```bash
 python b2_run_skill.py --skill calculator --input ../data/tool_inputs/tool_input_calculator.json --outdir ../outputs/B2_skills
@@ -124,15 +130,44 @@ python b2_run_skill.py --skill table_analyzer --input ../data/tool_inputs/tool_i
 python b2_run_skill.py --skill format_converter --input ../data/tool_inputs/tool_input_format_converter.json --outdir ../outputs/B2_skills
 ```
 
-### 3.4 B2 输出
+扩展 Skill：
+
+```bash
+python b2_run_skill.py --skill read_then_convert --input ../data/tool_inputs/tool_input_read_then_convert.json --outdir ../outputs/B2_skills
+python b2_run_skill.py --skill python_sandbox --input ../data/tool_inputs/tool_input_python_sandbox.json --outdir ../outputs/B2_skills
+```
+
+### 3.4 B2 扩展说明
+
+`local_file_search` 在基础文件检索能力上做了增强：会从查询语句中提取规范化关键词，按词频、路径命中和片段命中综合排序，并在结果中返回 `query_terms`、`line_number`、`matched_terms`、`score` 和 `snippet`。这样 B3/B1 调用搜索工具后，不只知道哪个文件命中，还能定位命中行和命中词，便于模型继续读取或引用局部内容。
+
+`read_then_convert` 是组合型 Skill，内部先调用 `file_reader` 读取本地 txt/md 文件，再调用 `format_converter` 把文本转换成 Markdown 或 JSON，并把转换结果写入输出目录。它用于验证 B2 工具函数可以被复用和编排，不需要在 Agent 层重复实现“读取后转换”的业务流程。
+
+`python_sandbox` 用于执行短 Python 片段。它先通过 AST 检查拒绝 `import`、`open`、`eval`、`exec`、双下划线属性等高风险语法或名称，再用独立 Python 进程运行代码，并限制 `timeout_seconds`、`max_output_chars` 和临时工作目录。该工具只面向课程演示中的轻量计算、列表处理和文本处理，不作为通用安全沙箱。
+
+B2 入口会校验输入 JSON 顶层必须是对象，成功输出也必须是可序列化 JSON 对象。异常不会导致 CLI 崩溃，而是统一写入 SkillResult 的 `error` 字段，包含 `type`、`code`、`message`，便于 B3 继续封装为 ToolMessage。
+
+扩展 Skill 已加入 `configs/tools.yaml` 的 `extended_tools`。B3 对接验证命令如下：
+
+```bash
+python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset extended_tools --export_schema --outdir ../outputs/B3_tools/extended
+python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset extended_tools --tool_calls ../data/messages/b3_tool_call_read_then_convert_valid.json --execute --outdir ../outputs/B3_tools/read_then_convert
+python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset extended_tools --tool_calls ../data/messages/b3_tool_call_python_sandbox_valid.json --execute --outdir ../outputs/B3_tools/python_sandbox
+```
+
+基础工具集导出时预期 `tool_count=5`；扩展工具集导出时预期 `tool_count=7`。
+
+### 3.5 B2 输出
 
 | 输出文件 | 格式 | 说明 |
 |---|---|---|
 | `outputs/B2_skills/calculator_result.json` | JSON 对象（SkillResult） | calculator 最近一次运行的输入、结果或错误、耗时。 |
 | `outputs/B2_skills/file_reader_result.json` | JSON 对象（SkillResult） | file_reader 最近一次运行结果；业务输出包含内容、字符数、来源和截断标志。 |
-| `outputs/B2_skills/local_file_search_result.json` | JSON 对象（SkillResult） | 文件搜索结果；每项包含路径、匹配分数和命中片段。 |
+| `outputs/B2_skills/local_file_search_result.json` | JSON 对象（SkillResult） | 文件搜索结果；包含查询词、路径、匹配分数、命中行、命中词和片段。 |
 | `outputs/B2_skills/table_analyzer_result.json` | JSON 对象（SkillResult） | 表格行列数、列名、预览和数值列统计。 |
 | `outputs/B2_skills/format_converter_result.json` | JSON 对象（SkillResult） | 转换后的 Markdown 或 JSON 文本，以及生成文件路径。 |
+| `outputs/B2_skills/read_then_convert_result.json` | JSON 对象（SkillResult） | 读取文件后的转换结果，包含来源、截断标志、目标格式和生成文件路径。 |
+| `outputs/B2_skills/python_sandbox_result.json` | JSON 对象（SkillResult） | 受限 Python 片段运行结果，包含 stdout、stderr、returncode、超时和截断状态。 |
 | `outputs/B2_skills/skill_run_log.jsonl` | JSONL | B2 运行历史；每行记录时间、Skill、状态、结果路径和耗时。 |
 
 同一个 Skill 再次运行时会覆盖对应的 `*_result.json`；日志采用追加写入。异常样例被正常捕获并写入 error SkillResult，CLI 仍返回 0。
@@ -505,7 +540,9 @@ system → user → assistant(tool_calls) → tool → assistant(final)
 | `local_file_search_result.json` | `b2_run_skill.py` | local_file_search 最近一次 SkillResult。 | JSON 对象 |
 | `table_analyzer_result.json` | `b2_run_skill.py` | table_analyzer 最近一次 SkillResult。 | JSON 对象 |
 | `format_converter_result.json` | `b2_run_skill.py` | format_converter 最近一次 SkillResult，包含 `formatted_text` 和 `generated_file_path`。 | JSON 对象 |
-| `skill_run_log.jsonl` | `b2_run_skill.py` | 五类 Skill 的累计运行日志。 | JSONL |
+| `read_then_convert_result.json` | `b2_run_skill.py` | read_then_convert 最近一次 SkillResult，包含读取来源、转换格式和生成文件路径。 | JSON 对象 |
+| `python_sandbox_result.json` | `b2_run_skill.py` | python_sandbox 最近一次 SkillResult，包含 stdout、stderr、returncode 和运行限制状态。 | JSON 对象 |
+| `skill_run_log.jsonl` | `b2_run_skill.py` | 基础和扩展 Skill 的累计运行日志。 | JSONL |
 
 ### 10.3 `outputs/B3_tools/`
 
