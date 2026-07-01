@@ -83,6 +83,7 @@ print(json.dumps({"status": status, "stdout": stdout_buffer.getvalue(), "stderr"
 
 
 def _validate_code(code: str) -> None:
+    # Static checks block high-risk syntax before starting the isolated runner process.
     try:
         tree = ast.parse(code, mode="exec")
     except SyntaxError as exc:
@@ -100,6 +101,7 @@ def _validate_code(code: str) -> None:
 
 def _workdir(output_dir: str | None) -> Path:
     if output_dir:
+        # Keep demo sandbox artifacts under the requested output directory for review.
         root = Path(output_dir).resolve() / "sandbox_runs"
         root.mkdir(parents=True, exist_ok=True)
         return Path(tempfile.mkdtemp(prefix="run_", dir=root))
@@ -129,6 +131,7 @@ def python_sandbox(
     _validate_code(code)
     cwd = _workdir(output_dir)
     try:
+        # Run snippets in a fresh isolated Python process with stdin code and a hard timeout.
         completed = subprocess.run(
             [sys.executable, "-I", "-c", RUNNER],
             input=code,
@@ -146,6 +149,7 @@ def python_sandbox(
     if stdout.strip():
         import json
 
+        # The runner prints one JSON envelope; user stdout is nested inside that envelope.
         runner_payload = json.loads(stdout)
         stdout = runner_payload.get("stdout", "")
         stderr = stderr + runner_payload.get("stderr", "")

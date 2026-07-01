@@ -59,9 +59,63 @@ def _three_points(text: str) -> list[str]:
     return points
 
 
+def _extract_mock_search_query(user_text: str) -> str:
+    match = re.search(r"搜索[“\"]([^”\"]+)[”\"]", user_text)
+    if match:
+        query = match.group(1).strip()
+        if query:
+            return query
+    return "Agent tool calling local skill function demo"
+
+
+def _mock_search_results(query: str) -> list[dict]:
+    if "东北大学" in query:
+        return [
+            {
+                "title": "东北大学 - 学校简介",
+                "url": "https://www.neu.edu.cn/",
+                "snippet": "东北大学是教育部直属全国重点大学，主校区位于辽宁沈阳，是国家“双一流”建设高校。",
+            },
+            {
+                "title": "东北大学本科招生信息",
+                "url": "https://zs.neu.edu.cn/",
+                "snippet": "学校以工科为优势，覆盖理学、工学、管理学、文学、法学、经济学等多个学科门类。",
+            },
+        ]
+    return [
+        {
+            "title": "Agent Tool Calling Demo",
+            "url": "https://example.com/agent-tool-calling",
+            "snippet": "A local Agent can call registered skills through a structured tool call protocol.",
+        },
+        {
+            "title": "Skill Function Interface",
+            "url": "https://example.com/skill-interface",
+            "snippet": "Skill functions use JSON inputs and structured outputs so an Agent can consume results reliably.",
+        },
+    ]
+
+
 def _mock_generate(messages: list[dict]) -> dict:
     tool_messages = [message for message in messages if message.get("role") == "tool"]
     if not tool_messages:
+        latest_user = next((message.get("content", "") for message in reversed(messages) if message.get("role") == "user"), "")
+        if "web_search" in latest_user or "联网搜索" in latest_user:
+            query = _extract_mock_search_query(latest_user)
+            return make_ai_message(
+                "",
+                [
+                    {
+                        "id": "call_001",
+                        "name": "web_search",
+                        "args": {
+                            "query": query,
+                            "top_k": 2,
+                            "mock_results": _mock_search_results(query),
+                        },
+                    }
+                ],
+            )
         return make_ai_message(
             "",
             [
@@ -79,6 +133,27 @@ def _mock_generate(messages: list[dict]) -> dict:
         detail = error.get("message", "未知工具错误") if isinstance(error, dict) else str(error)
         return make_ai_message(f"工具调用失败，无法完成请求：{detail}", [])
     output = result.get("output") or {}
+    if latest.get("name") == "web_search" and isinstance(output, dict):
+        results = output.get("results")
+        if isinstance(results, list):
+            points = []
+            for item in results[:2]:
+                if not isinstance(item, dict):
+                    continue
+                title = str(item.get("title", "")).strip()
+                snippet = str(item.get("snippet", "")).strip()
+                url = str(item.get("url", "")).strip()
+                if not title:
+                    continue
+                detail = f"{title}：{snippet}" if snippet else title
+                if url:
+                    detail = f"{detail}（{url}）"
+                points.append(detail)
+            while len(points) < 2:
+                points.append("搜索结果未提供更多可提取内容")
+            answer = "两条中文要点如下：\n" + "\n".join(f"{index}. {point}" for index, point in enumerate(points, 1))
+            return make_ai_message(answer, [])
+
     content = output.get("content") if isinstance(output, dict) else None
     if not isinstance(content, str) or not content.strip():
         content = json.dumps(output, ensure_ascii=False)

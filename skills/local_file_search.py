@@ -8,11 +8,13 @@ from skills import resolve_data_path
 
 
 MAX_INDEXED_FILE_BYTES = 2_000_000
+# Lightweight tokenizer: English-like words plus contiguous Chinese characters.
 TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]+")
 
 
 def _query_terms(query: str) -> list[str]:
     terms = [term.casefold() for term in TOKEN_PATTERN.findall(query)]
+    # Preserve user term order while removing duplicates; fallback handles symbol-only queries.
     return list(dict.fromkeys(terms or [query.casefold()]))
 
 
@@ -23,6 +25,7 @@ def _token_counts(text: str) -> Counter[str]:
 def _term_counts(text: str, terms: list[str]) -> dict[str, int]:
     lowered = text.casefold()
     token_counts = _token_counts(text)
+    # Substring count catches Chinese phrases; token count handles English word boundaries.
     return {term: max(lowered.count(term), token_counts.get(term, 0)) for term in terms}
 
 
@@ -59,6 +62,7 @@ def _rank_documents(documents: list[dict], terms: list[str]) -> list[dict]:
             term_frequency = document["term_counts"].get(term, 0)
             if not term_frequency:
                 continue
+            # Small TF-IDF style score: rarer terms and path hits rank higher.
             idf = math.log((doc_count + 1) / (document_frequency[term] + 0.5)) + 1
             score += (term_frequency / (1 + token_length / 120)) * idf
             if term in document["path"].casefold():
@@ -104,6 +108,7 @@ def local_file_search(
     for path in sorted(search_root.rglob("*")):
         if not path.is_file() or path.suffix.lower() not in normalized_extensions:
             continue
+        # Avoid indexing unexpectedly large local files during interactive demos.
         if path.stat().st_size > MAX_INDEXED_FILE_BYTES:
             continue
         text = path.read_text(encoding="utf-8")
