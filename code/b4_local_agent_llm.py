@@ -100,6 +100,26 @@ def _mock_generate(messages: list[dict]) -> dict:
     tool_messages = [message for message in messages if message.get("role") == "tool"]
     if not tool_messages:
         latest_user = next((message.get("content", "") for message in reversed(messages) if message.get("role") == "user"), "")
+        if "python_unit_test_sandbox" in latest_user or "测试用例" in latest_user or "单元测试" in latest_user:
+            return make_ai_message(
+                "",
+                [
+                    {
+                        "id": "call_001",
+                        "name": "python_unit_test_sandbox",
+                        "args": {
+                            "code": "def add(a, b):\n    return a + b\n\ndef is_even(n):\n    return n % 2 == 0",
+                            "tests": [
+                                {"expression": "add(1, 2)", "expected": 3},
+                                {"expression": "add(-1, 5)", "expected": 4},
+                                {"expression": "is_even(7)", "expected": True},
+                            ],
+                            "timeout_seconds": 2,
+                            "max_output_chars": 2000,
+                        },
+                    }
+                ],
+            )
         if "web_search" in latest_user or "联网搜索" in latest_user:
             query = _extract_mock_search_query(latest_user)
             return make_ai_message(
@@ -153,6 +173,21 @@ def _mock_generate(messages: list[dict]) -> dict:
                 points.append("搜索结果未提供更多可提取内容")
             answer = "两条中文要点如下：\n" + "\n".join(f"{index}. {point}" for index, point in enumerate(points, 1))
             return make_ai_message(answer, [])
+    if latest.get("name") == "python_unit_test_sandbox" and isinstance(output, dict):
+        cases = output.get("cases")
+        if isinstance(cases, list):
+            lines = [
+                f"单元测试完成：通过 {output.get('passed_count', 0)} 个，失败 {output.get('failed_count', 0)} 个。"
+            ]
+            for case in cases:
+                if not isinstance(case, dict):
+                    continue
+                marker = "通过" if case.get("passed") else "失败"
+                expression = case.get("expression", "")
+                actual = case.get("actual_repr", case.get("actual"))
+                expected = case.get("expected")
+                lines.append(f"- {marker}: {expression}，期望 {expected}，实际 {actual}")
+            return make_ai_message("\n".join(lines), [])
 
     content = output.get("content") if isinstance(output, dict) else None
     if not isinstance(content, str) or not content.strip():

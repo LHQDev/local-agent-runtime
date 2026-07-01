@@ -25,6 +25,7 @@ SKILL_MODULES = {
     "format_converter": "skills.format_converter",
     "read_then_convert": "skills.read_then_convert",
     "python_sandbox": "skills.python_sandbox",
+    "python_unit_test_sandbox": "skills.python_unit_test_sandbox",
     "web_search": "skills.web_search",
 }
 

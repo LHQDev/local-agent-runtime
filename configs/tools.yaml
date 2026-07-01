@@ -18,6 +18,7 @@ toolsets:
     - format_converter
     - read_then_convert
     - python_sandbox
+    - python_unit_test_sandbox
     - web_search
 
 tools:
@@ -128,6 +129,32 @@ tools:
     required: [code]
     returns:
       status: {type: string, description: success if the snippet completed without exception.}
+      stdout: {type: string, description: Captured standard output.}
+      stderr: {type: string, description: Captured standard error or traceback summary.}
+      returncode: {type: integer, description: Sandbox runner process return code.}
+      timed_out: {type: boolean, description: Whether execution timed out.}
+      truncated: {type: boolean, description: Whether stdout or stderr was truncated.}
+      workdir: {type: string, description: Temporary working directory used by the sandbox.}
+
+  python_unit_test_sandbox:
+    module: skills.python_unit_test_sandbox
+    function: python_unit_test_sandbox
+    description: Run restricted Python code with expression-based unit tests and return pass/fail case details.
+    parameters:
+      code: {type: string, description: Python code under test. Imports and file access are blocked.}
+      tests:
+        type: array
+        items: {type: object}
+        description: Test cases with expression and expected fields.
+      timeout_seconds: {type: number, description: Execution timeout, max 5 seconds.}
+      max_output_chars: {type: integer, description: Maximum stdout/stderr characters to return.}
+    required: [code, tests]
+    returns:
+      status: {type: string, description: completed if code and tests ran inside the sandbox.}
+      passed_count: {type: integer, description: Number of passed test cases.}
+      failed_count: {type: integer, description: Number of failed test cases.}
+      all_passed: {type: boolean, description: Whether all test cases passed.}
+      cases: {type: array, description: Per-case expression, expected value, actual value, pass flag, and error.}
       stdout: {type: string, description: Captured standard output.}
       stderr: {type: string, description: Captured standard error or traceback summary.}
       returncode: {type: integer, description: Sandbox runner process return code.}
