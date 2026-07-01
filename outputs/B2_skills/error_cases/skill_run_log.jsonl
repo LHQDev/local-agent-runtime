@@ -1,5 +1,0 @@
-{"timestamp": "2026-06-25T15:49:38+08:00", "skill_name": "calculator", "status": "error", "result_path": "/Users/gary/assignment_B/agent/outputs/B2_skills/error_cases/calculator_result.json", "latency_ms": 0.011}
-{"timestamp": "2026-06-25T15:49:38+08:00", "skill_name": "file_reader", "status": "error", "result_path": "/Users/gary/assignment_B/agent/outputs/B2_skills/error_cases/file_reader_result.json", "latency_ms": 0.054}
-{"timestamp": "2026-06-25T15:49:38+08:00", "skill_name": "local_file_search", "status": "error", "result_path": "/Users/gary/assignment_B/agent/outputs/B2_skills/error_cases/local_file_search_result.json", "latency_ms": 0.055}
-{"timestamp": "2026-06-25T15:49:38+08:00", "skill_name": "table_analyzer", "status": "error", "result_path": "/Users/gary/assignment_B/agent/outputs/B2_skills/error_cases/table_analyzer_result.json", "latency_ms": 0.06}
-{"timestamp": "2026-06-25T15:49:38+08:00", "skill_name": "format_converter", "status": "error", "result_path": "/Users/gary/assignment_B/agent/outputs/B2_skills/error_cases/format_converter_result.json", "latency_ms": 0.002}

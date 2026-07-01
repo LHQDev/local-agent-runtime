@@ -5,3 +5,4 @@ outputs/
 docs/
 models/*
 !models/.gitkeep
+*.log

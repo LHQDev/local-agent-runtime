@@ -1,9 +1,0 @@
-{
-  "status": "success",
-  "query": "计算 (35 + 17) * 2 - 9",
-  "selected_memory_docs": [],
-  "max_memory_chars": 2000,
-  "total_chars": 0,
-  "truncated": false,
-  "errors": []
-}

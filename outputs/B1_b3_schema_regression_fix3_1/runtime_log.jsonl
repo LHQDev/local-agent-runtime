@@ -1,1 +1,0 @@
-{"timestamp": "2026-06-28T22:16:04+08:00", "conversation_id": "conv_003", "execution_mode": "integrated", "status": "success", "llm_mode": "mock", "tool_rounds_used": 1, "llm_call_count": 2, "elapsed_ms": 94.487, "memory_retrieval_mode": "manual"}

@@ -1,7 +1,0 @@
-Task 1: complete (commits be95b2a..8a7ff0b, review clean)
-Task 2: complete (commits f05c099..de2d26e, review clean)
-Task 3: complete (commits de2d26e..5760621, review clean)
-Task 4: complete (commits 5760621..dd66654, review clean)
-Task 5: complete (commits dd66654..b972995, review clean)
-Task 6: complete (commits b972995..0ebe72d, review clean)
-Task 7: complete (all 7 regression tests pass)

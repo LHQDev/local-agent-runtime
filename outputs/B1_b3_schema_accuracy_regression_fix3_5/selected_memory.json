@@ -1,9 +1,0 @@
-{
-  "status": "success",
-  "query": "帮我计算56*29+81，调用计算Skill计算结果",
-  "selected_memory_docs": [],
-  "max_memory_chars": 2000,
-  "total_chars": 0,
-  "truncated": false,
-  "errors": []
-}
