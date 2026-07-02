@@ -1,19 +1,65 @@
 from __future__ import annotations
 
 import html
+import json
 import re
+import subprocess
+import sys
 import urllib.parse
-import urllib.request
 
 
 MAX_TOP_K = 10
 MAX_QUERY_CHARS = 200
 MAX_TIMEOUT_SECONDS = 10.0
+MAX_HTML_BYTES = 512_000
 SEARCH_URL = "https://duckduckgo.com/html?q={query}"
 RESULT_BLOCK_PATTERN = re.compile(r'<div class="result .*?</div>\s*</div>\s*</div>', re.DOTALL)
 TITLE_PATTERN = re.compile(r'<a[^>]*class="result__a"[^>]*href="(?P<href>.*?)"[^>]*>(?P<title>.*?)</a>', re.DOTALL)
 SNIPPET_PATTERN = re.compile(r'<a[^>]*class="result__snippet"[^>]*>(?P<snippet>.*?)</a>', re.DOTALL)
 TAG_PATTERN = re.compile(r"<.*?>", re.DOTALL)
+
+FETCH_RUNNER = r"""
+import json
+import sys
+import urllib.request
+
+payload = json.loads(sys.stdin.read())
+request = urllib.request.Request(
+    payload["url"],
+    headers={
+        "User-Agent": "Mozilla/5.0 AgentSkillDemo/1.0",
+        "Accept": "text/html,application/xhtml+xml",
+    },
+)
+
+try:
+    with urllib.request.urlopen(request, timeout=float(payload["timeout_seconds"])) as response:
+        raw_html = response.read(int(payload["max_html_bytes"]) + 1)
+    if len(raw_html) > int(payload["max_html_bytes"]):
+        result = {
+            "status": "error",
+            "error_type": "ValueError",
+            "message": "web_search response exceeded maximum HTML size",
+        }
+    else:
+        result = {
+            "status": "success",
+            "html": raw_html.decode("utf-8", errors="replace"),
+        }
+except TimeoutError as exc:
+    result = {
+        "status": "error",
+        "error_type": "TimeoutError",
+        "message": str(exc),
+    }
+except OSError as exc:
+    result = {
+        "status": "error",
+        "error_type": "OSError",
+        "message": str(exc),
+    }
+print(json.dumps(result, ensure_ascii=False))
+"""
 
 
 def _clean_html(value: str) -> str:
@@ -80,7 +126,42 @@ def _mock_search(query: str, top_k: int, mock_results: list[dict]) -> dict:
                 "snippet": snippet.strip(),
             }
         )
-    return {"query": query, "source": "mock", "results": results}
+    return {"query": query, "source": "mock", "request_mode": "mock", "results": results}
+
+
+def _fetch_search_html(url: str, timeout_seconds: float) -> str:
+    payload = {
+        "url": url,
+        "timeout_seconds": timeout_seconds,
+        "max_html_bytes": MAX_HTML_BYTES,
+    }
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-I", "-c", FETCH_RUNNER],
+            input=json.dumps(payload, ensure_ascii=False),
+            text=True,
+            capture_output=True,
+            timeout=float(timeout_seconds) + 1.0,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError(f"web_search subprocess timed out after {timeout_seconds} seconds") from exc
+    if not completed.stdout.strip():
+        message = completed.stderr.strip() or "web_search subprocess returned no output"
+        raise RuntimeError(message)
+    try:
+        result = json.loads(completed.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("web_search subprocess returned invalid JSON") from exc
+    if result.get("status") != "success":
+        message = result.get("message", "web_search subprocess failed")
+        if result.get("error_type") == "TimeoutError":
+            raise TimeoutError(f"web_search timed out after {timeout_seconds} seconds: {message}")
+        raise RuntimeError(f"web_search request failed in subprocess: {message}")
+    html_text = result.get("html")
+    if not isinstance(html_text, str):
+        raise RuntimeError("web_search subprocess response did not include HTML")
+    return html_text
 
 
 def web_search(
@@ -109,22 +190,9 @@ def web_search(
         return _mock_search(query, top_k, mock_results)
 
     encoded_query = urllib.parse.quote_plus(query)
-    request = urllib.request.Request(
-        SEARCH_URL.format(query=encoded_query),
-        headers={
-            "User-Agent": "Mozilla/5.0 AgentSkillDemo/1.0",
-            "Accept": "text/html,application/xhtml+xml",
-        },
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=float(timeout_seconds)) as response:
-            raw_html = response.read().decode("utf-8", errors="replace")
-    except TimeoutError as exc:
-        raise TimeoutError(f"web_search timed out after {timeout_seconds} seconds") from exc
-    except OSError as exc:
-        raise RuntimeError(f"web_search request failed: {exc}") from exc
+    raw_html = _fetch_search_html(SEARCH_URL.format(query=encoded_query), float(timeout_seconds))
 
     results = _parse_duckduckgo_results(raw_html, top_k)
     if not results:
         raise RuntimeError("web_search returned no parseable results")
-    return {"query": query, "source": "duckduckgo_html", "results": results}
+    return {"query": query, "source": "duckduckgo_html", "request_mode": "subprocess", "results": results}
