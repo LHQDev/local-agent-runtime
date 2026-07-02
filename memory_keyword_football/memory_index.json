@@ -1,0 +1,61 @@
+{
+  "mem_football_worldcup_tactics": {
+    "memory_id": "mem_football_worldcup_tactics",
+    "memory_type": "global",
+    "title": "世界杯球队战术记忆",
+    "summary": "世界杯足球比赛中的高位逼抢、边路传中、中场控球和防守反击战术。",
+    "path": "global/mem_football_worldcup_tactics.md",
+    "created_at": "2026-07-01T00:00:00+08:00",
+    "updated_at": "2026-07-01T00:00:00+08:00"
+  },
+  "mem_football_worldcup_goalkeeper": {
+    "memory_id": "mem_football_worldcup_goalkeeper",
+    "memory_type": "conversation",
+    "title": "世界杯门将扑救记忆",
+    "summary": "足球门将在世界杯比赛中的扑救、出击、站位和点球判断。",
+    "path": "conversations/worldcup_goalkeeper.md",
+    "created_at": "2026-07-01T00:00:00+08:00",
+    "updated_at": "2026-07-01T00:00:00+08:00",
+    "conversation_id": "worldcup_goalkeeper"
+  },
+  "mem_football_worldcup_striker": {
+    "memory_id": "mem_football_worldcup_striker",
+    "memory_type": "conversation",
+    "title": "世界杯前锋进攻记忆",
+    "summary": "足球前锋在世界杯中的跑位、射门、反越位和禁区终结能力。",
+    "path": "conversations/worldcup_striker.md",
+    "created_at": "2026-07-01T00:00:00+08:00",
+    "updated_at": "2026-07-01T00:00:00+08:00",
+    "conversation_id": "worldcup_striker"
+  },
+  "mem_football_worldcup_midfield": {
+    "memory_id": "mem_football_worldcup_midfield",
+    "memory_type": "conversation",
+    "title": "世界杯中场组织记忆",
+    "summary": "足球中场在世界杯比赛中的传球调度、节奏控制、防守覆盖和组织进攻。",
+    "path": "conversations/worldcup_midfield.md",
+    "created_at": "2026-07-01T00:00:00+08:00",
+    "updated_at": "2026-07-01T00:00:00+08:00",
+    "conversation_id": "worldcup_midfield"
+  },
+  "mem_football_worldcup_var": {
+    "memory_id": "mem_football_worldcup_var",
+    "memory_type": "conversation",
+    "title": "世界杯 VAR 判罚记忆",
+    "summary": "世界杯足球比赛中的 VAR、越位、点球、红牌和进球有效性判罚。",
+    "path": "conversations/worldcup_var.md",
+    "created_at": "2026-07-01T00:00:00+08:00",
+    "updated_at": "2026-07-01T00:00:00+08:00",
+    "conversation_id": "worldcup_var"
+  },
+  "mem_basketball_noise": {
+    "memory_id": "mem_basketball_noise",
+    "memory_type": "conversation",
+    "title": "篮球无关对照记忆",
+    "summary": "篮球比赛中的挡拆、篮板、三分球和快攻。",
+    "path": "conversations/basketball_noise.md",
+    "created_at": "2026-07-01T00:00:00+08:00",
+    "updated_at": "2026-07-01T00:00:00+08:00",
+    "conversation_id": "basketball_noise"
+  }
+}
