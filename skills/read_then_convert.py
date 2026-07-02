@@ -14,6 +14,7 @@ def read_then_convert(
     output_dir: str | None = None,
 ) -> dict:
     """Read a local text file, convert its content, and write the converted file."""
+    # Compose existing primitive skills so Agent workflows can reuse the same B2 contracts.
     read_result = file_reader(path, max_chars=max_chars, data_root=data_root)
     converted = format_converter(
         read_result["content"],

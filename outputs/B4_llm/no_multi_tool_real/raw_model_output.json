@@ -1,0 +1,29 @@
+{
+  "mode": "prompt_json",
+  "backend": "transformers",
+  "raw_text": "{\"content\":\"\",\"tool_calls\":[{\"id\":\"call_001\",\"name\":\"file_reader\",\"args\":{\"path\":\"docs/agent_intro.txt\",\"max_chars\":2000}},{\"id\":\"call_002\",\"name\":\"calculator\",\"args\":{\"expression\":\"23 * 17 + 9\"}}]}\n",
+  "parsed_candidate": {
+    "content": "",
+    "tool_calls": [
+      {
+        "id": "call_001",
+        "name": "file_reader",
+        "args": {
+          "path": "docs/agent_intro.txt",
+          "max_chars": 2000
+        }
+      },
+      {
+        "id": "call_002",
+        "name": "calculator",
+        "args": {
+          "expression": "23 * 17 + 9"
+        }
+      }
+    ]
+  },
+  "status": "success",
+  "error": null,
+  "generated_at": "2026-06-30T16:09:55+08:00",
+  "multi_tool_enabled": true
+}

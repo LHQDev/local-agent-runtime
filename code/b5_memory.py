@@ -44,6 +44,10 @@ STOPWORDS = {
     "呢",
 }
 
+GENERIC_KEYWORD_DF_RATIO = 0.6
+GENERIC_FALLBACK_TOP_K = 3
+GENERIC_FALLBACK_MIN_SCORE = 5
+
 
 def extract_keywords(query: str | None) -> list[str]:
     if not query:
@@ -68,6 +72,44 @@ def extract_keywords(query: str | None) -> list[str]:
 def _count_hits(text: str, keywords: list[str]) -> int:
     haystack = text.lower()
     return sum(haystack.count(keyword.lower()) for keyword in keywords)
+
+
+def _matched_keywords(texts: list[str], keywords: list[str]) -> list[str]:
+    haystack = "\n".join(texts).lower()
+    return [keyword for keyword in keywords if keyword.lower() in haystack]
+
+
+def _default_min_keyword_hits(keywords: list[str]) -> int:
+    if len(keywords) <= 1:
+        return 1
+    if len(keywords) <= 3:
+        return 2
+    return 3
+
+
+def _keyword_document_frequency(candidates: list[dict], keywords: list[str]) -> dict[str, int]:
+    document_frequency = {keyword: 0 for keyword in keywords}
+    for candidate in candidates:
+        matched = set(_matched_keywords([candidate["title"], candidate["summary"], candidate["content"]], keywords))
+        for keyword in matched:
+            document_frequency[keyword] += 1
+    return document_frequency
+
+
+def _dynamic_keyword_groups(candidates: list[dict], keywords: list[str], ratio_threshold: float = GENERIC_KEYWORD_DF_RATIO) -> tuple[list[str], list[str], dict[str, int]]:
+    if not keywords or not candidates:
+        return [], keywords, {keyword: 0 for keyword in keywords}
+    document_frequency = _keyword_document_frequency(candidates, keywords)
+    total = len(candidates)
+    generic_keywords = []
+    specific_keywords = []
+    for keyword in keywords:
+        ratio = document_frequency.get(keyword, 0) / total
+        if total > 1 and ratio >= ratio_threshold:
+            generic_keywords.append(keyword)
+        else:
+            specific_keywords.append(keyword)
+    return generic_keywords, specific_keywords, document_frequency
 
 
 def _resolve_memory_document(root: Path, relative_path: str) -> Path:
@@ -285,15 +327,19 @@ def search_memory_topk(
     query: str,
     top_k: int,
     use_global_memory: bool,
+    min_score: int = 1,
+    min_keyword_hits: int | None = None,
 ) -> dict:
     if not query:
         raise ValueError("keyword retrieval requires --query")
     if not isinstance(top_k, int) or isinstance(top_k, bool) or top_k <= 0:
         raise ValueError("top_k must be a positive integer")
+    if not isinstance(min_score, int) or isinstance(min_score, bool) or min_score < 0:
+        raise ValueError("min_score must be a non-negative integer")
     paths = _memory_paths(config_path)
     index = _read_index(paths["index"])
     keywords = extract_keywords(query)
-    results = []
+    candidates = []
     errors = []
     for memory_id, metadata in index.items():
         if not isinstance(metadata, dict):
@@ -319,27 +365,74 @@ def search_memory_topk(
         title_hits = _count_hits(title, keywords)
         summary_hits = _count_hits(summary, keywords)
         content_hits = _count_hits(content, keywords)
-        score = title_hits * 3 + summary_hits * 2 + content_hits
-        if score <= 0:
-            continue
-        results.append(
+        candidates.append(
             {
                 "memory_id": memory_id,
                 "memory_type": metadata.get("memory_type"),
                 "title": title,
+                "summary": summary,
                 "path": relative_path,
-                "score": score,
+                "content": content,
+                "score": title_hits * 3 + summary_hits * 2 + content_hits,
                 "title_hits": title_hits,
                 "summary_hits": summary_hits,
                 "content_hits": content_hits,
+                "matched_keywords": _matched_keywords([title, summary, content], keywords),
+            }
+        )
+
+    generic_keywords, specific_keywords, keyword_document_frequency = _dynamic_keyword_groups(candidates, keywords)
+    active_specific_keywords = [keyword for keyword in specific_keywords if keyword_document_frequency.get(keyword, 0) > 0]
+    generic_fallback = bool(keywords and not active_specific_keywords)
+    filter_keywords = keywords if generic_fallback else active_specific_keywords
+    if min_keyword_hits is None:
+        min_keyword_hits = _default_min_keyword_hits(filter_keywords)
+    if not isinstance(min_keyword_hits, int) or isinstance(min_keyword_hits, bool) or min_keyword_hits < 0:
+        raise ValueError("min_keyword_hits must be a non-negative integer")
+    effective_top_k = min(top_k, GENERIC_FALLBACK_TOP_K) if generic_fallback else top_k
+    effective_min_score = max(min_score, GENERIC_FALLBACK_MIN_SCORE) if generic_fallback else min_score
+
+    results = []
+    for candidate in candidates:
+        matched_filter_keywords = _matched_keywords(
+            [candidate["title"], candidate["summary"], candidate["content"]],
+            filter_keywords,
+        )
+        if candidate["score"] < effective_min_score or len(matched_filter_keywords) < min_keyword_hits:
+            continue
+        results.append(
+            {
+                "memory_id": candidate["memory_id"],
+                "memory_type": candidate["memory_type"],
+                "title": candidate["title"],
+                "path": candidate["path"],
+                "score": candidate["score"],
+                "title_hits": candidate["title_hits"],
+                "summary_hits": candidate["summary_hits"],
+                "content_hits": candidate["content_hits"],
+                "matched_keywords": candidate["matched_keywords"],
+                "matched_keyword_count": len(candidate["matched_keywords"]),
+                "matched_filter_keywords": matched_filter_keywords,
+                "matched_filter_keyword_count": len(matched_filter_keywords),
             }
         )
     results.sort(key=lambda item: (-item["score"], item["memory_id"]))
     return {
         "retrieval_mode": "keyword",
         "top_k": top_k,
+        "effective_top_k": effective_top_k,
+        "min_score": min_score,
+        "effective_min_score": effective_min_score,
+        "min_keyword_hits": min_keyword_hits,
         "keywords": keywords,
-        "retrieval_results": results[:top_k],
+        "generic_keywords": generic_keywords,
+        "specific_keywords": specific_keywords,
+        "active_specific_keywords": active_specific_keywords,
+        "keyword_document_frequency": keyword_document_frequency,
+        "generic_fallback": generic_fallback,
+        "scanned_document_count": len(candidates),
+        "candidate_count": len(results),
+        "retrieval_results": results[:effective_top_k],
         "retrieval_errors": errors,
     }
 
@@ -1474,6 +1567,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--query")
     parser.add_argument("--retrieval_mode", choices=["keyword", "vector"])
     parser.add_argument("--top_k", type=int, default=3)
+    parser.add_argument("--min_score", type=int, default=1)
+    parser.add_argument("--min_keyword_hits", type=int)
     parser.add_argument("--save_type", choices=["conversation", "global"])
     parser.add_argument("--save_input_path")
     parser.add_argument("--model_config")
@@ -1512,7 +1607,14 @@ def main(argv: list[str] | None = None) -> int:
             selected_memory_ids = args.select_memory_ids or []
             load_global_memory = bool(args.use_global_memory)
             if args.retrieval_mode == "keyword":
-                retrieval = search_memory_topk(str(config_path), args.query or "", args.top_k, bool(args.use_global_memory))
+                retrieval = search_memory_topk(
+                    str(config_path),
+                    args.query or "",
+                    args.top_k,
+                    bool(args.use_global_memory),
+                    args.min_score,
+                    args.min_keyword_hits,
+                )
                 retrieved_ids = [item["memory_id"] for item in retrieval["retrieval_results"]]
                 selected_memory_ids = list(dict.fromkeys(retrieved_ids + selected_memory_ids))
                 load_global_memory = False

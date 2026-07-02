@@ -1,0 +1,70 @@
+{
+  "description": "Sample batch for B4 extension 5: compare tool-call success rate and token usage across model entries.",
+  "mode": "mock",
+  "planning": "none",
+  "schema_passing": "prompt_injection",
+  "exact_args": false,
+  "system_prompt": "You are a local tool-using agent. Return tool calls when tools are needed before answering.",
+  "models": [
+    {
+      "id": "qwen35_prompt_mock",
+      "label": "Qwen3.5 prompt schema mock",
+      "model_config": "../../configs/model.yaml",
+      "mode": "mock",
+      "schema_passing": "prompt_injection"
+    },
+    {
+      "id": "qwen35_native_mock",
+      "label": "Qwen3.5 native tools mock",
+      "model_config": "../../configs/model.yaml",
+      "mode": "mock",
+      "schema_passing": "native_tools"
+    }
+  ],
+  "cases": [
+    {
+      "id": "read_and_calculate",
+      "user": "Please read docs/agent_intro.txt and calculate 23 * 17 + 9. Use both results later.",
+      "expected_tool_calls": [
+        {
+          "name": "file_reader",
+          "args": {
+            "path": "docs/agent_intro.txt",
+            "max_chars": 2000
+          }
+        },
+        {
+          "name": "calculator",
+          "args": {
+            "expression": "23 * 17 + 9"
+          }
+        }
+      ]
+    },
+    {
+      "id": "read_only",
+      "user": "Please read docs/agent_intro.txt before answering.",
+      "expected_tool_calls": [
+        {
+          "name": "file_reader",
+          "args": {
+            "path": "docs/agent_intro.txt",
+            "max_chars": 2000
+          }
+        }
+      ]
+    },
+    {
+      "id": "calculate_only",
+      "user": "Please calculate 23 * 17 + 9 before answering.",
+      "expected_tool_calls": [
+        {
+          "name": "calculator",
+          "args": {
+            "expression": "23 * 17 + 9"
+          }
+        }
+      ]
+    }
+  ]
+}

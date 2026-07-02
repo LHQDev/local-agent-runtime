@@ -55,6 +55,7 @@ def make_skill_result(
 
 
 def make_error_payload(exc: Exception) -> dict:
+    # Stable error codes let B2/B3 handle failures without depending on exception text.
     message = str(exc)
     if isinstance(exc, FileNotFoundError):
         code = "FILE_NOT_FOUND"
@@ -76,6 +77,7 @@ def make_error_payload(exc: Exception) -> dict:
 
 
 def ensure_json_object(value: Any, label: str = "value") -> None:
+    # Skill outputs are persisted and embedded in ToolMessage.content as JSON.
     if not isinstance(value, dict):
         raise ValueError(f"{label} must be a JSON object")
     try:

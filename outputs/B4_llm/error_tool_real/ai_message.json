@@ -1,0 +1,5 @@
+{
+  "role": "assistant",
+  "content": "工具调用失败：file_reader 参数 max_chars 必须为整数类型，但传入为 null。请提供具体的字符数限制或重新调用工具。",
+  "tool_calls": []
+}

@@ -7,7 +7,7 @@
 | 模块 | 入口文件 | 职责 |
 |---|---|---|
 | B1 | `code/b1_agent_runtime.py` | Agent 总控、消息管理、循环控制和产物汇总。 |
-| B2 | `code/b2_run_skill.py` | 独立运行五个基础 Skill，并提供两个扩展 Skill。 |
+| B2 | `code/b2_run_skill.py` | 独立运行五个基础 Skill，并提供四个扩展 Skill。 |
 | B3 | `code/b3_tool_layer.py` | 生成 tools schema，校验并执行 tool calls。 |
 | B4 | `code/b4_local_agent_llm.py` | 使用 mock 或本地 LLM 生成标准 AIMessage，不执行工具。 |
 | B5 | `code/b5_memory.py` | 查找、截断、保存 memory 文档并维护索引。 |
@@ -93,13 +93,13 @@ B2 和 B3 使用以下 JSON 对象记录一次 Skill 执行：
 
 入口：`code/b2_run_skill.py`
 
-B2 的基础验收工具集包含 `calculator`、`file_reader`、`local_file_search`、`table_analyzer`、`format_converter` 五个 Skill。扩展部分在不改变基础命令入口的前提下，增加 `read_then_convert` 和 `python_sandbox` 两个 Skill，并同步注册到 B3 的 `extended_tools` 工具集，便于后续被 Agent 以 tool call 方式调用。
+B2 的基础验收工具集包含 `calculator`、`file_reader`、`local_file_search`、`table_analyzer`、`format_converter` 五个 Skill。扩展部分在不改变基础命令入口的前提下，增加 `read_then_convert`、`python_sandbox`、`python_unit_test_sandbox` 和 `web_search` 四个 Skill，并同步注册到 B3 的 `extended_tools` 工具集，便于后续被 Agent 以 tool call 方式调用。
 
 ### 3.1 通用命令行输入
 
 | 参数 | 说明 |
 |---|---|
-| `--skill` | Skill 名称：`calculator`、`file_reader`、`local_file_search`、`table_analyzer`、`format_converter`、`read_then_convert` 或 `python_sandbox`。 |
+| `--skill` | Skill 名称：`calculator`、`file_reader`、`local_file_search`、`table_analyzer`、`format_converter`、`read_then_convert`、`python_sandbox`、`python_unit_test_sandbox` 或 `web_search`。 |
 | `--input` | 对应 Skill 的 JSON 输入文件。顶层必须是 JSON 对象。 |
 | `--outdir` | B2 输出目录。 |
 | `--data_root` | 可选的数据根目录；未提供时使用项目的 `data/`。 |
@@ -115,6 +115,8 @@ B2 的基础验收工具集包含 `calculator`、`file_reader`、`local_file_sea
 | format_converter | `data/tool_inputs/tool_input_format_converter.json` | `text`；`target_format`：`markdown` 或 `json`；可选 `output_filename`。 | `tool_input_format_converter_error.json` |
 | read_then_convert | `data/tool_inputs/tool_input_read_then_convert.json` | `path`、`target_format`、`max_chars`、`output_filename`。 | `tool_input_read_then_convert_error.json` |
 | python_sandbox | `data/tool_inputs/tool_input_python_sandbox.json` | `code`、`timeout_seconds`、`max_output_chars`。 | `tool_input_python_sandbox_error.json` |
+| python_unit_test_sandbox | `data/tool_inputs/tool_input_python_unit_test_sandbox.json` | `code`、`tests`、`timeout_seconds`、`max_output_chars`；每个测试包含 `expression` 和 `expected`。 | `tool_input_python_unit_test_sandbox_error.json` |
+| web_search | `data/tool_inputs/tool_input_web_search.json` | `query`、`top_k`、`timeout_seconds`；测试样例可传 `mock_results` 固定联网结果。 | `tool_input_web_search_error.json` |
 
 文件类 Skill 的相对路径以 `data/` 为根。例如 `docs/agent_intro.txt` 实际对应 `data/docs/agent_intro.txt`。
 
@@ -135,6 +137,8 @@ python b2_run_skill.py --skill format_converter --input ../data/tool_inputs/tool
 ```bash
 python b2_run_skill.py --skill read_then_convert --input ../data/tool_inputs/tool_input_read_then_convert.json --outdir ../outputs/B2_skills
 python b2_run_skill.py --skill python_sandbox --input ../data/tool_inputs/tool_input_python_sandbox.json --outdir ../outputs/B2_skills
+python b2_run_skill.py --skill python_unit_test_sandbox --input ../data/tool_inputs/tool_input_python_unit_test_sandbox.json --outdir ../outputs/B2_skills
+python b2_run_skill.py --skill web_search --input ../data/tool_inputs/tool_input_web_search.json --outdir ../outputs/B2_skills
 ```
 
 ### 3.4 B2 扩展说明
@@ -145,6 +149,10 @@ python b2_run_skill.py --skill python_sandbox --input ../data/tool_inputs/tool_i
 
 `python_sandbox` 用于执行短 Python 片段。它先通过 AST 检查拒绝 `import`、`open`、`eval`、`exec`、双下划线属性等高风险语法或名称，再用独立 Python 进程运行代码，并限制 `timeout_seconds`、`max_output_chars` 和临时工作目录。该工具只面向课程演示中的轻量计算、列表处理和文本处理，不作为通用安全沙箱。
 
+`python_unit_test_sandbox` 用于在同一安全边界下验证用户代码。它接收待测 `code` 和若干 `{expression, expected}` 测试用例，先复用 `python_sandbox` 的 AST 禁止规则，再在独立 Python 进程中执行代码并逐个求值测试表达式。工具运行成功不代表业务全部正确，具体正确性由 `passed_count`、`failed_count`、`all_passed` 和 `cases` 说明，因此适合展示“Agent 可以运行代码并定位失败用例”的能力。
+
+`web_search` 用于给 Agent 增加联网检索能力。工具接收 `query`、`top_k` 和 `timeout_seconds`，真实运行时只访问固定的 DuckDuckGo HTML 搜索端点，并把联网请求放入独立 Python 子进程中执行；主进程只接收受限大小的 HTML 文本并解析标题、链接和摘要。课堂测试或离线演示时可传入 `mock_results`，使 B2、B3、B1 端到端流程得到稳定、可复现的搜索结果。这样既能体现“联网工具函数”的接口设计，也能避免展示现场因为 DNS、校园网或搜索站点限流导致流程失败。
+
 B2 入口会校验输入 JSON 顶层必须是对象，成功输出也必须是可序列化 JSON 对象。异常不会导致 CLI 崩溃，而是统一写入 SkillResult 的 `error` 字段，包含 `type`、`code`、`message`，便于 B3 继续封装为 ToolMessage。
 
 扩展 Skill 已加入 `configs/tools.yaml` 的 `extended_tools`。B3 对接验证命令如下：
@@ -153,9 +161,11 @@ B2 入口会校验输入 JSON 顶层必须是对象，成功输出也必须是�
 python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset extended_tools --export_schema --outdir ../outputs/B3_tools/extended
 python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset extended_tools --tool_calls ../data/messages/b3_tool_call_read_then_convert_valid.json --execute --outdir ../outputs/B3_tools/read_then_convert
 python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset extended_tools --tool_calls ../data/messages/b3_tool_call_python_sandbox_valid.json --execute --outdir ../outputs/B3_tools/python_sandbox
+python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset extended_tools --tool_calls ../data/messages/b3_tool_call_python_unit_test_sandbox_valid.json --execute --outdir ../outputs/B3_tools/python_unit_test_sandbox
+python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset extended_tools --tool_calls ../data/messages/b3_tool_call_web_search_valid.json --execute --outdir ../outputs/B3_tools/web_search
 ```
 
-基础工具集导出时预期 `tool_count=5`；扩展工具集导出时预期 `tool_count=7`。
+基础工具集导出时预期 `tool_count=5`；扩展工具集导出时预期 `tool_count=9`。
 
 ### 3.5 B2 输出
 
@@ -168,6 +178,8 @@ python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset extended_
 | `outputs/B2_skills/format_converter_result.json` | JSON 对象（SkillResult） | 转换后的 Markdown 或 JSON 文本，以及生成文件路径。 |
 | `outputs/B2_skills/read_then_convert_result.json` | JSON 对象（SkillResult） | 读取文件后的转换结果，包含来源、截断标志、目标格式和生成文件路径。 |
 | `outputs/B2_skills/python_sandbox_result.json` | JSON 对象（SkillResult） | 受限 Python 片段运行结果，包含 stdout、stderr、returncode、超时和截断状态。 |
+| `outputs/B2_skills/python_unit_test_sandbox_result.json` | JSON 对象（SkillResult） | 受限 Python 单元测试结果，包含通过数、失败数、逐用例实际值和错误信息。 |
+| `outputs/B2_skills/web_search_result.json` | JSON 对象（SkillResult） | 联网搜索结果；包含查询语句、结果来源、排序后的标题、链接和摘要。 |
 | `outputs/B2_skills/skill_run_log.jsonl` | JSONL | B2 运行历史；每行记录时间、Skill、状态、结果路径和耗时。 |
 
 同一个 Skill 再次运行时会覆盖对应的 `*_result.json`；日志采用追加写入。异常样例被正常捕获并写入 error SkillResult，CLI 仍返回 0。
@@ -401,6 +413,8 @@ B1 支持两种明确的执行模式：`fixture` 用于完全隔离的个人演�
 | `data/runtime_input_3.json` | local_file_search 任务。 |
 | `data/runtime_input_4.json` | table_analyzer 任务。 |
 | `data/runtime_input_5.json` | format_converter 任务。 |
+| `data/runtime_input_b2_python_unit_test_sandbox.json` | B2 python_unit_test_sandbox 端到端任务，验证用户代码并总结通过/失败测试用例。 |
+| `data/runtime_input_b2_web_search.json` | B2 web_search 端到端任务，使用 mock 搜索结果验证 Agent 调用联网搜索 Skill 的链路。 |
 | `data/runtime_input_b5_auto_memory.json` | B5 自动检索 memory 集成任务，使用 `memory_retrieval_mode=vector` 自动召回相关记忆。 |
 | `data/runtime_input_b5_keyword_memory.json` | B5 自动检索 memory 集成任务，使用 `memory_retrieval_mode=keyword` 回归关键词召回链路。 |
 | `configs/tools.yaml` | 传给 B3，确定可用工具及数据根目录。 |
@@ -542,6 +556,8 @@ system → user → assistant(tool_calls) → tool → assistant(final)
 | `format_converter_result.json` | `b2_run_skill.py` | format_converter 最近一次 SkillResult，包含 `formatted_text` 和 `generated_file_path`。 | JSON 对象 |
 | `read_then_convert_result.json` | `b2_run_skill.py` | read_then_convert 最近一次 SkillResult，包含读取来源、转换格式和生成文件路径。 | JSON 对象 |
 | `python_sandbox_result.json` | `b2_run_skill.py` | python_sandbox 最近一次 SkillResult，包含 stdout、stderr、returncode 和运行限制状态。 | JSON 对象 |
+| `python_unit_test_sandbox_result.json` | `b2_run_skill.py` | python_unit_test_sandbox 最近一次 SkillResult，包含 passed/failed 统计和逐用例结果。 | JSON 对象 |
+| `web_search_result.json` | `b2_run_skill.py` | web_search 最近一次 SkillResult，包含查询语句、搜索来源和排序结果列表。 | JSON 对象 |
 | `skill_run_log.jsonl` | `b2_run_skill.py` | 基础和扩展 Skill 的累计运行日志。 | JSONL |
 
 ### 10.3 `outputs/B3_tools/`
