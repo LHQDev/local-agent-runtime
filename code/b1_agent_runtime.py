@@ -52,12 +52,34 @@ def _validate_runtime_input(payload: dict) -> dict:
         payload.setdefault("use_global_memory", False)
         if not isinstance(payload["use_global_memory"], bool):
             raise ValueError("use_global_memory must be boolean")
-        retrieval_mode = payload.setdefault("memory_retrieval_mode", "manual")
-        if retrieval_mode not in {"manual", "keyword", "vector"}:
-            raise ValueError("memory_retrieval_mode must be manual, keyword, or vector")
-        memory_top_k = payload.setdefault("memory_top_k", 3)
-        if not isinstance(memory_top_k, int) or isinstance(memory_top_k, bool) or memory_top_k <= 0:
-            raise ValueError("memory_top_k must be a positive integer")
+    # 新增: turns 字段校验
+    turns = payload.setdefault("turns", [])
+    if not isinstance(turns, list):
+        raise ValueError("turns must be a list")
+    for i, turn in enumerate(turns):
+        if not isinstance(turn, dict):
+            raise ValueError(f"turn {i} must be an object")
+        if not isinstance(turn.get("user_input"), str) or not turn["user_input"].strip():
+            raise ValueError(f"turn {i} user_input must be a non-empty string")
+    # 新增: cli_mode 字段校验
+    cli_mode = payload.setdefault("cli_mode", False)
+    if not isinstance(cli_mode, bool):
+        raise ValueError("cli_mode must be boolean")
+    # 新增: resume 字段校验
+    payload.setdefault("resume", False)
+    if not isinstance(payload["resume"], bool):
+        raise ValueError("resume must be boolean")
+    # 新增: prompt_switches 字段校验
+    prompt_switches = payload.setdefault("prompt_switches", [])
+    if not isinstance(prompt_switches, list):
+        raise ValueError("prompt_switches must be a list")
+    for i, sw in enumerate(prompt_switches):
+        if not isinstance(sw, dict):
+            raise ValueError(f"prompt_switch {i} must be an object")
+        if not isinstance(sw.get("after_user_turn"), int) or isinstance(sw["after_user_turn"], bool) or sw["after_user_turn"] < 0:
+            raise ValueError(f"prompt_switch {i} after_user_turn must be a non-negative integer")
+        if not isinstance(sw.get("prompt_path"), str) or not sw["prompt_path"]:
+            raise ValueError(f"prompt_switch {i} prompt_path must be a non-empty string")
     return payload
 
 
@@ -74,6 +96,61 @@ def _memory_context(selected_memory: dict) -> str:
 def _default_llm_mode(model_config: Path) -> str:
     config = read_yaml(model_config)
     return config.get("runtime", {}).get("default_mode", "mock")
+
+
+def _checkpoint_path(output_dir: Path) -> Path:
+    return output_dir / "checkpoint.json"
+
+
+def _save_checkpoint(
+    messages: list[dict],
+    tool_rounds: int,
+    llm_calls: int,
+    runtime: dict,
+    turn_index: int,
+    tools_schema: list[dict],
+    selected_memory: dict,
+    execution_mode: str,
+    output_dir: Path,
+) -> Path:
+    """Save current Agent state to checkpoint.json."""
+    checkpoint = {
+        "conversation_id": runtime["conversation_id"],
+        "execution_mode": execution_mode,
+        "messages": messages,
+        "tool_rounds": tool_rounds,
+        "llm_calls": llm_calls,
+        "turn_index": turn_index,
+        "tools_schema": tools_schema,
+        "selected_memory": selected_memory,
+        "runtime_input": runtime,
+        "saved_at": now_iso(),
+    }
+    path = _checkpoint_path(output_dir)
+    write_json(checkpoint, path)
+    print(f"checkpoint saved: {path}")
+    return path
+
+
+def _load_checkpoint(output_dir: Path) -> dict | None:
+    """Load checkpoint if it exists, otherwise return None."""
+    path = _checkpoint_path(output_dir)
+    if not path.is_file():
+        return None
+    checkpoint = read_json(path)
+    required_keys = {"messages", "tool_rounds", "llm_calls", "turn_index", "tools_schema", "selected_memory", "runtime_input"}
+    if not all(key in checkpoint for key in required_keys):
+        print(f"checkpoint corrupted, ignoring: {path}")
+        return None
+    print(f"checkpoint loaded: {path} (turn {checkpoint['turn_index']}, llm_calls={checkpoint['llm_calls']})")
+    return checkpoint
+
+
+def _remove_checkpoint(output_dir: Path) -> None:
+    path = _checkpoint_path(output_dir)
+    if path.is_file():
+        path.unlink()
+        print(f"checkpoint removed: {path}")
 
 
 def generate_ai_message(*args, **kwargs) -> dict:
@@ -122,89 +199,31 @@ def _fixture_tool_messages(tool_calls: list[dict], preset_messages: dict) -> lis
     return results
 
 
-def run_agent(
-    input_path: str,
-    tools_config: str | None,
-    memory_config: str | None,
-    model_config: str | None,
-    outdir: str,
-    llm_mode: str | None = None,
+def _run_single_turn(
+    user_input: str,
+    messages: list[dict],
+    tool_rounds: int,
+    llm_calls: int,
+    execution_mode: str,
+    runtime: dict,
+    tools_schema: list[dict],
+    tools_file: Path | None,
+    model_file: Path | None,
+    mode: str,
+    output_dir: Path,
+    fixture_data: dict | None,
+    turn_index: int,
+    *,
+    raise_on_error: bool = True,
 ) -> dict:
-    started = perf_counter()
-    input_file = Path(input_path).resolve()
-    output_dir = Path(outdir).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    runtime = _validate_runtime_input(read_json(input_file))
-    print(f"user_input: {runtime['user_input']}")
-    execution_mode = runtime["execution_mode"]
-    prompt_path = resolve_from_file(runtime["system_prompt_path"], input_file)
-    system_prompt = read_text(prompt_path).strip()
-    fixture_data = None
-    tools_file = memory_file = model_file = None
-    if execution_mode == "fixture":
-        fixture_data = _load_fixture_inputs(input_file, runtime)
-        selected_memory = fixture_data["selected_memory"]
-        tools_schema = fixture_data["tools_schema"]
-        mode = "fixture"
-    else:
-        if not tools_config or not memory_config or not model_config:
-            raise ValueError("integrated mode requires tools_config, memory_config, and model_config")
-        from b3_tool_layer import execute_tool_calls, get_tools_schema
-        from b5_memory import load_memory, search_memory_topk, search_memory_vector_topk
-
-        tools_file = Path(tools_config).resolve()
-        memory_file = Path(memory_config).resolve()
-        model_file = Path(model_config).resolve()
-        retrieval = None
-        selected_memory_ids = list(runtime["selected_memory_ids"])
-        load_global_memory = runtime["use_global_memory"]
-        if runtime["memory_retrieval_mode"] == "keyword":
-            retrieval = search_memory_topk(
-                str(memory_file),
-                runtime["user_input"],
-                runtime["memory_top_k"],
-                runtime["use_global_memory"],
-            )
-            retrieved_ids = [item["memory_id"] for item in retrieval["retrieval_results"]]
-            selected_memory_ids = list(dict.fromkeys(retrieved_ids + selected_memory_ids))
-            load_global_memory = False
-        elif runtime["memory_retrieval_mode"] == "vector":
-            retrieval = search_memory_vector_topk(
-                str(memory_file),
-                runtime["user_input"],
-                runtime["memory_top_k"],
-                runtime["use_global_memory"],
-            )
-            retrieved_ids = [item["memory_id"] for item in retrieval["retrieval_results"]]
-            selected_memory_ids = list(dict.fromkeys(retrieved_ids + selected_memory_ids))
-            load_global_memory = False
-        selected_memory = load_memory(
-            str(memory_file),
-            selected_memory_ids,
-            load_global_memory,
-            runtime["user_input"],
-            str(output_dir),
-            retrieval,
-        )
-        tools_schema = get_tools_schema(str(tools_file), runtime["toolset"], str(output_dir))
-        mode = llm_mode or _default_llm_mode(model_file)
-    memory_context = _memory_context(selected_memory)
-    if memory_context:
-        system_prompt = f"{system_prompt}\n\n{memory_context}"
-    messages = [
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": runtime["user_input"]},
-    ]
-    tool_rounds = 0
-    llm_calls = 0
+    messages = list(messages)
+    messages.append({"role": "user", "content": user_input})
     turns = []
     all_tool_messages = []
     final_answer = ""
     status = "success"
     terminal_error = None
-    warnings = []
-    if selected_memory.get("status") in {"partial", "error"}:
-        warnings.append("memory selection completed with errors")
 
     while True:
         llm_calls += 1
@@ -277,7 +296,9 @@ def run_agent(
                 fixture_data["tool_messages"],
             )
         else:
-            tool_messages = execute_tool_calls(
+            from b3_tool_layer import execute_tool_calls as _b3_execute
+
+            tool_messages = _b3_execute(
                 tool_calls,
                 str(tools_file),
                 runtime["toolset"],
@@ -290,6 +311,449 @@ def run_agent(
         turn["latency_ms"] = round((perf_counter() - turn_start) * 1000, 3)
         turns.append(turn)
 
+    return {
+        "messages": messages,
+        "tool_rounds": tool_rounds,
+        "llm_calls": llm_calls,
+        "turns": turns,
+        "final_answer": final_answer,
+        "status": status,
+        "terminal_error": terminal_error,
+        "all_tool_messages": all_tool_messages,
+    }
+
+
+def _reload_system_prompt(prompt_path: str, input_file: Path) -> str:
+    """Read a system prompt template from file."""
+    resolved = resolve_from_file(prompt_path, input_file)
+    return read_text(resolved).strip()
+
+
+def _check_prompt_switch(
+    current_turn: int,
+    switches: list[dict],
+    input_file: Path,
+) -> str | None:
+    """Check if a prompt switch is scheduled for this turn.
+
+    Args:
+        current_turn: Current user turn index (1-based).
+        switches: List of {"after_user_turn": int, "prompt_path": str}.
+        input_file: Path to the runtime_input.json for relative path resolution.
+
+    Returns:
+        New system prompt string if a switch occurred, None otherwise.
+    """
+    for switch in switches:
+        if switch.get("after_user_turn") == current_turn - 1:
+            return _reload_system_prompt(switch["prompt_path"], input_file)
+    return None
+
+
+def _run_conversation_loop(
+    runtime: dict,
+    system_prompt: str,
+    messages: list[dict],
+    tools_schema: list[dict],
+    tools_file: Path | None,
+    model_file: Path | None,
+    memory_file: Path | None,
+    mode: str,
+    execution_mode: str,
+    output_dir: Path,
+    input_file: Path,
+    fixture_data: dict | None,
+    selected_memory: dict,
+    *,
+    raise_on_error: bool = True,
+) -> dict:
+    """Run a multi-turn conversation loop (batch or CLI interactive).
+
+    Returns the full result dict (same shape as run_agent return).
+    """
+    started = perf_counter()
+    conversation_messages = list(messages)  # copy, keep SystemMessage
+    all_turns: list[dict] = []
+    all_tool_messages: list[dict] = []
+    all_final_answers: list[str] = []
+    final_status = "success"
+    final_error = None
+    warnings: list[str] = []
+    tool_rounds_total = 0
+    llm_calls_total = 0
+    trace_compress_events: list[dict] = []
+    trace_prompt_events: list[dict] = []
+
+    if selected_memory.get("status") in {"partial", "error"}:
+        warnings.append("memory selection completed with errors")
+
+    # Checkpoint resume
+    checkpoint = None
+    if runtime.get("resume") or runtime.get("cli_mode"):
+        checkpoint = _load_checkpoint(output_dir)
+        if checkpoint and not runtime.get("resume") and runtime.get("cli_mode"):
+            # CLI mode: ask user whether to resume
+            answer = input("检测到上次存档，是否从中恢复？(y/n): ").strip().lower()
+            if answer not in ("y", "yes"):
+                checkpoint = None
+                print("从头开始运行。")
+            else:
+                print("从存档恢复...")
+
+    if checkpoint:
+        conversation_messages = checkpoint["messages"]
+        tool_rounds_total = checkpoint["tool_rounds"]
+        llm_calls_total = checkpoint["llm_calls"]
+        turn_index = checkpoint["turn_index"]
+        tools_schema = checkpoint["tools_schema"]
+        selected_memory = checkpoint["selected_memory"]
+        execution_mode = checkpoint["execution_mode"]
+        # Build turn_inputs from remaining turns (skip completed ones)
+        all_turn_inputs = [{"user_input": runtime["user_input"], "source": "initial"}]
+        for t in runtime.get("turns", []):
+            all_turn_inputs.append({"user_input": t["user_input"], "source": "batch"})
+        turn_inputs = all_turn_inputs[turn_index - 1:]  # skip completed turns
+        # Extract SystemMessage content from restored messages
+        if conversation_messages and conversation_messages[0]["role"] == "system":
+            current_system_prompt = conversation_messages[0]["content"]
+
+    # Build turn queue (only if not resumed from checkpoint)
+    if not checkpoint:
+        turn_inputs: list[dict] = [{"user_input": runtime["user_input"], "source": "initial"}]
+        for t in runtime.get("turns", []):
+            turn_inputs.append({"user_input": t["user_input"], "source": "batch"})
+
+        turn_index = 1
+        current_system_prompt = system_prompt
+    conversation_stopped = False
+
+    while turn_inputs and not conversation_stopped:
+        turn_info = turn_inputs[0]  # peek (don't pop yet — pop after success)
+
+        # Check prompt switch
+        prompt_switches = runtime.get("prompt_switches", [])
+        if prompt_switches:
+            new_prompt = _check_prompt_switch(turn_index, prompt_switches, input_file)
+            if new_prompt:
+                current_system_prompt = new_prompt
+                print(f"prompt switched at turn {turn_index}")
+                trace_prompt_events.append({
+                    "event": "prompt_switch",
+                    "at_turn": turn_index,
+                })
+
+        # Check if compression is needed before this turn
+        if execution_mode == "integrated" and model_file is not None:
+            from b1_compression import _compress_history, _get_max_input_tokens
+
+            max_tokens = _get_max_input_tokens(model_file)
+            before_len = len(conversation_messages)
+            conversation_messages = _compress_history(
+                conversation_messages,
+                max_tokens,
+                str(model_file),
+                str(output_dir),
+                llm_calls_total + 1,
+            )
+            if len(conversation_messages) < before_len:
+                trace_compress_events.append({
+                    "event": "compress",
+                    "before_messages": before_len,
+                    "after_messages": len(conversation_messages),
+                    "at_turn": turn_index,
+                    "at_llm_call": llm_calls_total,
+                })
+
+        # Save checkpoint before this turn
+        if execution_mode == "integrated":
+            _save_checkpoint(
+                conversation_messages, tool_rounds_total, llm_calls_total,
+                runtime, turn_index, tools_schema, selected_memory,
+                execution_mode, output_dir,
+            )
+
+        turn_outdir = output_dir / f"turn_{turn_index}"
+        turn_outdir.mkdir(parents=True, exist_ok=True)
+
+        # Ensure SystemMessage reflects current prompt
+        if conversation_messages and conversation_messages[0]["role"] == "system":
+            conversation_messages[0]["content"] = current_system_prompt
+
+        llm_calls_before = llm_calls_total
+        turn_result = _run_single_turn(
+            turn_info["user_input"],
+            conversation_messages,
+            0,  # tool_rounds reset per turn
+            llm_calls_total,
+            execution_mode,
+            runtime,
+            tools_schema,
+            tools_file,
+            model_file,
+            mode,
+            turn_outdir,
+            fixture_data,
+            turn_index,
+            raise_on_error=raise_on_error,
+        )
+        conversation_messages = turn_result["messages"]
+        llm_calls_total = turn_result["llm_calls"]
+        tool_rounds_total += turn_result["tool_rounds"]
+        all_turns.extend(turn_result["turns"])
+        all_tool_messages.extend(turn_result["all_tool_messages"])
+        all_final_answers.append(turn_result["final_answer"])
+
+        if turn_result["status"] != "success":
+            final_status = turn_result["status"]
+            final_error = turn_result["terminal_error"]
+
+        # Write per-turn outputs
+        write_json(conversation_messages, turn_outdir / "messages.json")
+        write_text(turn_result["final_answer"].strip() + "\n", turn_outdir / "final_answer.md")
+        turn_trace = {
+            "turn_index": turn_index,
+            "user_input": turn_info["user_input"],
+            "status": turn_result["status"],
+            "llm_calls_this_turn": llm_calls_total - llm_calls_before,
+            "turns": turn_result["turns"],
+            "final_answer": turn_result["final_answer"],
+            "error": turn_result["terminal_error"],
+        }
+        write_json(turn_trace, turn_outdir / "trace.json")
+
+        if turn_result["status"] != "success":
+            if not runtime["cli_mode"]:
+                break  # batch mode stops on error
+            # CLI mode: don't consume the turn, let user retry or skip
+            print(f"本轮对话出错 ({turn_result['status']})，请重试或输入 /exit 退出。")
+            continue
+
+        turn_inputs.pop(0)  # consume after success
+        turn_index += 1
+
+        # --- CLI interactive: read next input if no more pre-defined turns ---
+        if runtime["cli_mode"] and not turn_inputs:
+            try:
+                while True:
+                    next_input = input("> ").strip()
+                    if not next_input:
+                        # empty line = end conversation
+                        conversation_stopped = True
+                        break
+                    if next_input.startswith("/"):
+                        # handle commands
+                        parts = next_input.split(maxsplit=1)
+                        cmd = parts[0].lower()
+                        if cmd == "/exit":
+                            conversation_stopped = True
+                            break
+                        elif cmd == "/prompt" and len(parts) > 1:
+                            prompt_name = parts[1].strip()
+                            prompt_path = f"../prompts/{prompt_name}.txt"
+                            try:
+                                current_system_prompt = _reload_system_prompt(prompt_path, input_file)
+                                print(f"已切换为 {prompt_name}.txt")
+                            except Exception as exc:
+                                print(f"切换失败: {exc}")
+                            # stay in the loop, don't add to turn_inputs
+                        else:
+                            print(f"未知命令: {next_input} (支持: /exit, /prompt <name>)")
+                        continue  # read next input
+                    # Normal text -> add as a turn
+                    turn_inputs.append({"user_input": next_input, "source": "cli"})
+                    break
+            except (EOFError, KeyboardInterrupt):
+                print("\n对话结束。")
+                break
+
+    # All turns complete - remove checkpoint
+    if execution_mode == "integrated":
+        _remove_checkpoint(output_dir)
+
+    # --- final output ---
+    final_answer = all_final_answers[-1] if all_final_answers else ""
+    write_json(conversation_messages, output_dir / "messages.json")
+    write_text(final_answer.strip() + "\n", output_dir / "final_answer.md")
+    if execution_mode == "integrated":
+        write_json(all_tool_messages, output_dir / "tool_messages.json")
+
+    trace = {
+        "conversation_id": runtime["conversation_id"],
+        "execution_mode": execution_mode,
+        "status": final_status,
+        "toolset": runtime["toolset"],
+        "max_turns": runtime["max_turns"],
+        "tool_rounds_used": tool_rounds_total,
+        "llm_call_count": llm_calls_total,
+        "total_turns": turn_index - 1,
+        "turns": all_turns,
+        "final_answer_path": "final_answer.md",
+        "memory_save": {"requested": runtime["save_memory"], "status": "not_requested"},
+        "warnings": warnings,
+        "error": final_error,
+        "compress_events": trace_compress_events,
+        "prompt_switch_events": trace_prompt_events,
+    }
+    write_json(trace, output_dir / "trace.json")
+
+    # memory save
+    saved_memory = None
+    if execution_mode == "integrated" and runtime["save_memory"] != "none" and trace["status"] == "success":
+        try:
+            from b5_memory import save_memory
+
+            saved_memory = save_memory(
+                str(memory_file),
+                runtime["conversation_id"],
+                runtime["save_memory"],
+                str(output_dir / "messages.json"),
+                str(output_dir / "trace.json"),
+                str(output_dir / "final_answer.md"),
+                str(output_dir),
+            )
+            trace["memory_save"] = {"requested": runtime["save_memory"], "status": "success"}
+            write_json(trace, output_dir / "trace.json")
+        except Exception as exc:
+            trace["memory_save"] = {
+                "requested": runtime["save_memory"],
+                "status": "error",
+                "error": {"type": type(exc).__name__, "message": str(exc)},
+            }
+            trace["warnings"].append("memory save failed")
+            if trace["status"] == "success":
+                trace["status"] = "partial"
+            write_json(trace, output_dir / "trace.json")
+
+    if execution_mode == "integrated":
+        append_jsonl(
+            {
+                "timestamp": now_iso(),
+                "conversation_id": runtime["conversation_id"],
+                "execution_mode": execution_mode,
+                "status": trace["status"],
+                "llm_mode": mode,
+                "tool_rounds_used": tool_rounds_total,
+                "llm_call_count": llm_calls_total,
+                "elapsed_ms": round((perf_counter() - started) * 1000, 3),
+            },
+            output_dir / "runtime_log.jsonl",
+        )
+
+    return {
+        "conversation_id": runtime["conversation_id"],
+        "execution_mode": execution_mode,
+        "status": trace["status"],
+        "final_answer": final_answer,
+        "messages_path": str(output_dir / "messages.json"),
+        "trace_path": str(output_dir / "trace.json"),
+        "final_answer_path": str(output_dir / "final_answer.md"),
+        "selected_memory": selected_memory,
+        "saved_memory": saved_memory,
+        "elapsed_ms": round((perf_counter() - started) * 1000, 3),
+    }
+
+
+def run_agent(
+    input_path: str,
+    tools_config: str | None,
+    memory_config: str | None,
+    model_config: str | None,
+    outdir: str,
+    llm_mode: str | None = None,
+    *,
+    raise_on_error: bool = True,
+) -> dict:
+    started = perf_counter()
+    input_file = Path(input_path).resolve()
+    output_dir = Path(outdir).resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    runtime = _validate_runtime_input(read_json(input_file))
+    print(f"user_input: {runtime['user_input']}")
+    execution_mode = runtime["execution_mode"]
+    prompt_path = resolve_from_file(runtime["system_prompt_path"], input_file)
+    system_prompt = read_text(prompt_path).strip()
+    fixture_data = None
+    tools_file = memory_file = model_file = None
+    if execution_mode == "fixture":
+        fixture_data = _load_fixture_inputs(input_file, runtime)
+        selected_memory = fixture_data["selected_memory"]
+        tools_schema = fixture_data["tools_schema"]
+        mode = "fixture"
+    else:
+        if not tools_config or not memory_config or not model_config:
+            raise ValueError("integrated mode requires tools_config, memory_config, and model_config")
+        from b3_tool_layer import get_tools_schema
+        from b5_memory import load_memory
+
+        tools_file = Path(tools_config).resolve()
+        memory_file = Path(memory_config).resolve()
+        model_file = Path(model_config).resolve()
+        selected_memory = load_memory(
+            str(memory_file),
+            runtime["selected_memory_ids"],
+            runtime["use_global_memory"],
+            runtime["user_input"],
+            str(output_dir),
+        )
+        tools_schema = get_tools_schema(str(tools_file), runtime["toolset"], str(output_dir))
+        mode = llm_mode or _default_llm_mode(model_file)
+    memory_context = _memory_context(selected_memory)
+    if memory_context:
+        system_prompt = f"{system_prompt}\n\n{memory_context}"
+    messages = [
+        {"role": "system", "content": system_prompt},
+    ]
+    tool_rounds = 0
+    llm_calls = 0
+    turns = []
+    all_tool_messages = []
+    final_answer = ""
+    status = "success"
+    terminal_error = None
+    warnings = []
+    if selected_memory.get("status") in {"partial", "error"}:
+        warnings.append("memory selection completed with errors")
+
+    # --- multi-turn or single-turn execution ---
+    has_multiple_turns = bool(runtime.get("turns")) or runtime.get("cli_mode")
+    if has_multiple_turns:
+        return _run_conversation_loop(
+            runtime=runtime,
+            system_prompt=system_prompt,
+            messages=messages,
+            tools_schema=tools_schema,
+            tools_file=tools_file,
+            model_file=model_file,
+            memory_file=memory_file,
+            mode=mode,
+            execution_mode=execution_mode,
+            output_dir=output_dir,
+            input_file=input_file,
+            fixture_data=fixture_data,
+            selected_memory=selected_memory,
+            raise_on_error=raise_on_error,
+        )
+    else:
+        # single-turn: output to turn_1/ subdirectory for consistency
+        turn_outdir = output_dir / "turn_1"
+        turn_outdir.mkdir(parents=True, exist_ok=True)
+        turn_result = _run_single_turn(
+            runtime["user_input"], messages, tool_rounds, llm_calls,
+            execution_mode, runtime, tools_schema, tools_file, model_file,
+            mode, turn_outdir, fixture_data, turn_index=1,
+            raise_on_error=raise_on_error,
+        )
+        messages = turn_result["messages"]
+        tool_rounds = turn_result["tool_rounds"]
+        llm_calls = turn_result["llm_calls"]
+        turns = turn_result["turns"]
+        all_tool_messages = turn_result["all_tool_messages"]
+        final_answer = turn_result["final_answer"]
+        status = turn_result["status"]
+        terminal_error = turn_result["terminal_error"]
+
+    # --- output ---
+    write_json(messages, turn_outdir / "messages.json")
     write_json(messages, output_dir / "messages.json")
     if execution_mode == "integrated":
         write_json(all_tool_messages, output_dir / "tool_messages.json")
@@ -378,24 +842,61 @@ def run_agent(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run the local Agent message and tool loop.")
-    parser.add_argument("--input", required=True)
+    parser.add_argument("--input")
     parser.add_argument("--tools_config")
     parser.add_argument("--memory_config")
     parser.add_argument("--model_config")
     parser.add_argument("--llm_mode", choices=["mock", "prompt_json"], default=None)
     parser.add_argument("--outdir", required=True)
+    parser.add_argument("--cli", action="store_true", help="Enable CLI interactive multi-turn mode")
+    parser.add_argument("--batch", help="Path to batch_input.json for batch mode")
+    parser.add_argument("--max_workers", type=int, default=1, help="Max parallel tasks in batch mode (default 1)")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        if args.batch:
+            from b1_batch import run_batch
+            batch_input = resolve_cli_path(args.batch)
+            outdir = resolve_cli_path(args.outdir)
+            result = run_batch(
+                str(batch_input),
+                str(resolve_cli_path(args.tools_config)) if args.tools_config else "",
+                str(resolve_cli_path(args.memory_config)) if args.memory_config else "",
+                str(resolve_cli_path(args.model_config)) if args.model_config else "",
+                str(outdir),
+                args.llm_mode,
+                args.max_workers,
+            )
+            print(outdir / "batch_results.json")
+            return 0
+
+        if not args.input:
+            print("fatal: --input is required (or use --batch for batch mode)", file=sys.stderr)
+            return 1
+
+        input_path = resolve_cli_path(args.input)
+        outdir = resolve_cli_path(args.outdir)
+        outdir.mkdir(parents=True, exist_ok=True)
+
+        if args.cli:
+            runtime_payload = read_json(input_path)
+            runtime_payload["cli_mode"] = True
+            # Write temp input next to the original file so relative paths resolve correctly
+            temp_input = input_path.parent / "_runtime_input_cli.json"
+            write_json(runtime_payload, temp_input)
+            effective_input = str(temp_input)
+        else:
+            effective_input = str(input_path)
+
         result = run_agent(
-            str(resolve_cli_path(args.input)),
+            effective_input,
             str(resolve_cli_path(args.tools_config)) if args.tools_config else None,
             str(resolve_cli_path(args.memory_config)) if args.memory_config else None,
             str(resolve_cli_path(args.model_config)) if args.model_config else None,
-            str(resolve_cli_path(args.outdir)),
+            str(outdir),
             args.llm_mode,
         )
         print(result["final_answer_path"])

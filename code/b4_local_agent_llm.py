@@ -571,6 +571,43 @@ def _mock_answer_from_tool_messages(tool_messages: list[dict]) -> dict:
     return make_ai_message("Combined tool results:\n" + "\n".join(f"{index}. {item}" for index, item in enumerate(summaries, 1)), [])
 
 
+def _extract_mock_search_query(user_text: str) -> str:
+    match = re.search(r"搜索[“\"]([^”\"]+)[”\"]", user_text)
+    if match:
+        query = match.group(1).strip()
+        if query:
+            return query
+    return "Agent tool calling local skill function demo"
+
+
+def _mock_search_results(query: str) -> list[dict]:
+    if "东北大学" in query:
+        return [
+            {
+                "title": "东北大学 - 学校简介",
+                "url": "https://www.neu.edu.cn/",
+                "snippet": "东北大学是教育部直属全国重点大学，主校区位于辽宁沈阳，是国家“双一流”建设高校。",
+            },
+            {
+                "title": "东北大学本科招生信息",
+                "url": "https://zs.neu.edu.cn/",
+                "snippet": "学校以工科为优势，覆盖理学、工学、管理学、文学、法学、经济学等多个学科门类。",
+            },
+        ]
+    return [
+        {
+            "title": "Agent Tool Calling Demo",
+            "url": "https://example.com/agent-tool-calling",
+            "snippet": "A local Agent can call registered skills through a structured tool call protocol.",
+        },
+        {
+            "title": "Skill Function Interface",
+            "url": "https://example.com/skill-interface",
+            "snippet": "Skill functions use JSON inputs and structured outputs so an Agent can consume results reliably.",
+        },
+    ]
+
+
 def _mock_generate(messages: list[dict]) -> dict:
     tool_messages = [message for message in messages if message.get("role") == "tool"]
     if tool_messages:
