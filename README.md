@@ -151,7 +151,7 @@ python b2_run_skill.py --skill web_search --input ../data/tool_inputs/tool_input
 
 `python_unit_test_sandbox` 用于在同一安全边界下验证用户代码。它接收待测 `code` 和若干 `{expression, expected}` 测试用例，先复用 `python_sandbox` 的 AST 禁止规则，再在独立 Python 进程中执行代码并逐个求值测试表达式。工具运行成功不代表业务全部正确，具体正确性由 `passed_count`、`failed_count`、`all_passed` 和 `cases` 说明，因此适合展示“Agent 可以运行代码并定位失败用例”的能力。
 
-`web_search` 用于给 Agent 增加联网检索能力。工具接收 `query`、`top_k` 和 `timeout_seconds`，真实运行时请求 DuckDuckGo HTML 搜索页并解析标题、链接和摘要；课堂测试或离线演示时可传入 `mock_results`，使 B2、B3、B1 端到端流程得到稳定、可复现的搜索结果。这样既能体现“联网工具函数”的接口设计，也能避免展示现场因为 DNS、校园网或搜索站点限流导致流程失败。
+`web_search` 用于给 Agent 增加联网检索能力。工具接收 `query`、`top_k` 和 `timeout_seconds`，真实运行时只访问固定的 DuckDuckGo HTML 搜索端点，并把联网请求放入独立 Python 子进程中执行；主进程只接收受限大小的 HTML 文本并解析标题、链接和摘要。课堂测试或离线演示时可传入 `mock_results`，使 B2、B3、B1 端到端流程得到稳定、可复现的搜索结果。这样既能体现“联网工具函数”的接口设计，也能避免展示现场因为 DNS、校园网或搜索站点限流导致流程失败。
 
 B2 入口会校验输入 JSON 顶层必须是对象，成功输出也必须是可序列化 JSON 对象。异常不会导致 CLI 崩溃，而是统一写入 SkillResult 的 `error` 字段，包含 `type`、`code`、`message`，便于 B3 继续封装为 ToolMessage。
 

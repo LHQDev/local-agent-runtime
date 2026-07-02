@@ -165,7 +165,7 @@ tools:
   web_search:
     module: skills.web_search
     function: web_search
-    description: Search the web for current public information and return ranked result snippets.
+    description: Search the web through an isolated subprocess request and return ranked result snippets.
     parameters:
       query: {type: string, description: Search query.}
       top_k: {type: integer, description: Maximum number of search results to return.}
@@ -178,4 +178,5 @@ tools:
     returns:
       query: {type: string, description: Original search query.}
       source: {type: string, description: Search provider or mock.}
+      request_mode: {type: string, description: mock or subprocess request mode.}
       results: {type: array, description: Ranked titles, URLs, and snippets.}
