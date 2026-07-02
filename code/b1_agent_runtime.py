@@ -437,6 +437,38 @@ def _run_conversation_loop(
         current_system_prompt = system_prompt
     conversation_stopped = False
 
+    # CLI mode: if all pre-defined turns are done (e.g. after checkpoint resume),
+    # read the next interactive input so the while loop can enter.
+    if runtime.get("cli_mode") and not turn_inputs:
+        try:
+            while True:
+                next_input = input("> ").strip()
+                if not next_input:
+                    conversation_stopped = True
+                    break
+                if next_input.startswith("/"):
+                    parts = next_input.split(maxsplit=1)
+                    cmd = parts[0].lower()
+                    if cmd == "/exit":
+                        conversation_stopped = True
+                        break
+                    elif cmd == "/prompt" and len(parts) > 1:
+                        prompt_name = parts[1].strip()
+                        prompt_path = f"../prompts/{prompt_name}.txt"
+                        try:
+                            current_system_prompt = _reload_system_prompt(prompt_path, input_file)
+                            print(f"已切换为 {prompt_name}.txt")
+                        except Exception as exc:
+                            print(f"切换失败: {exc}")
+                    else:
+                        print(f"未知命令: {next_input} (支持: /exit, /prompt <name>)")
+                    continue
+                turn_inputs.append({"user_input": next_input, "source": "cli"})
+                break
+        except (EOFError, KeyboardInterrupt):
+            print("\n对话结束。")
+            conversation_stopped = True
+
     while turn_inputs and not conversation_stopped:
         turn_info = turn_inputs[0]  # peek (don't pop yet — pop after success)
 
