@@ -13,6 +13,7 @@ from common.io_utils import append_jsonl, read_json, read_yaml, write_json
 from common.logging_utils import now_iso
 from common.path_utils import resolve_cli_path, resolve_from_file
 from common.schemas import make_ai_message, validate_ai_message, validate_messages
+from plan_runtime import execute_plan, rule_based_final_response, task_results_as_messages
 
 
 PARSE_ERROR_CONTENT = "模型输出解析失败，无法生成有效工具调用或最终回答。"
@@ -163,23 +164,50 @@ def _mock_generate(messages: list[dict]) -> dict:
         return _mock_answer_from_tool_messages(tool_messages)
     return make_ai_message("", _mock_tool_calls_for_request(_latest_user_text(messages)))
 
+# 根据工具名称映射到任务名称
+def _task_name_from_tool(tool_name: str) -> str:
+    mapping = {
+        "calculator": "calculate_expression",
+        "file_reader": "read_local_file",
+        "local_file_search": "search_local_files",
+        "table_analyzer": "analyze_table",
+        "format_converter": "convert_format",
+        "read_then_convert": "read_and_convert_file",
+        "python_sandbox": "run_python_snippet",
+        "python_unit_test_sandbox": "run_python_unit_tests",
+        "web_search": "search_web",
+    }
+    return mapping.get(tool_name, f"use_{tool_name}")
+
 # 生成计划的模拟函数
 def _mock_generate_plan(messages: list[dict], tools_schema: list[dict]) -> dict:
     user_text = _latest_user_text(messages)
     tool_calls = _mock_tool_calls_for_request(user_text)
     steps = []
-    for call in tool_calls:
+    tasks = []
+    for index, call in enumerate(tool_calls, 1):
         if call["name"] == "file_reader":
-            steps.append("Read the requested local document with file_reader.")
+            objective = "Read the requested local document with file_reader."
         elif call["name"] == "calculator":
-            steps.append("Calculate the requested arithmetic expression with calculator.")
+            objective = "Calculate the requested arithmetic expression with calculator."
         else:
-            steps.append(f"Use {call['name']} for the matching part of the task.")
+            objective = f"Use {call['name']} for the matching part of the task."
+        steps.append(objective)
+        tasks.append(
+            {
+                "id": f"task_{index:03d}",
+                "task": _task_name_from_tool(call["name"]),
+                "args": call.get("args", {}),
+                "dependencies": [],
+                "task_tools": [call["name"]],
+            }
+        )
     steps.append("Combine all tool results into one final answer.")
     return {
         "steps": steps,
+        "tasks": tasks,
         "tool_names": [call["name"] for call in tool_calls],
-        "summary": "Use independent tool calls first, then synthesize the results.",
+        "summary": "Plan independent tasks first; model selection and execution happen in later stages.",
         "source": "mock",
         "available_tool_count": len(tools_schema),
     }
@@ -290,20 +318,146 @@ def _parse_plan_output(raw_text: str) -> dict:
     candidate = json.loads(raw_text.strip())
     if not isinstance(candidate, dict):
         raise ValueError("plan output JSON must be an object")
-    steps = candidate.get("steps", candidate.get("plan"))
-    if not isinstance(steps, list) or not steps or not all(isinstance(step, str) and step.strip() for step in steps):
-        raise ValueError("plan output must contain a non-empty steps array")
-    tool_names = candidate.get("tool_names", [])
-    if tool_names is None:
-        tool_names = []
-    if not isinstance(tool_names, list) or not all(isinstance(name, str) for name in tool_names):
-        raise ValueError("plan output tool_names must be an array of strings")
+    raw_tasks = candidate.get("tasks")
+    raw_steps = candidate.get("steps", candidate.get("plan"))
+    if raw_tasks is None:
+        if not isinstance(raw_steps, list) or not raw_steps or not all(isinstance(step, str) and step.strip() for step in raw_steps):
+            raise ValueError("plan output must contain a non-empty tasks array or steps array")
+        tool_names = candidate.get("tool_names", [])
+        if tool_names is None:
+            tool_names = []
+        if not isinstance(tool_names, list) or not all(isinstance(name, str) for name in tool_names):
+            raise ValueError("plan output tool_names must be an array of strings")
+        tasks = [
+            {
+                "id": f"task_{index + 1:03d}",
+                "task": _task_name_from_tool(tool_name),
+                "args": {},
+                "dependencies": [],
+                "task_tools": [tool_name],
+            }
+            for index, tool_name in enumerate(tool_names)
+        ]
+        steps = [step.strip() for step in raw_steps]
+    else:
+        if not isinstance(raw_tasks, list) or not raw_tasks:
+            raise ValueError("plan output tasks must be a non-empty array")
+        tasks = []
+        for index, item in enumerate(raw_tasks, 1):
+            if not isinstance(item, dict):
+                raise ValueError("each plan task must be an object")
+            task_name = item.get("task", item.get("name"))
+            if not isinstance(task_name, str) or not task_name.strip():
+                raise ValueError("each plan task must contain a non-empty task field")
+            args = item.get("args", {})
+            if not isinstance(args, dict):
+                args = {}
+            dependencies = item.get("dependencies", item.get("dep", []))
+            if dependencies is None:
+                dependencies = []
+            if not isinstance(dependencies, list):
+                raise ValueError("task dependencies must be an array")
+            task_tools = item.get("task_tools")
+            if task_tools is None:
+                task_tools = [task_name.strip()]
+            if not isinstance(task_tools, list) or not all(isinstance(name, str) for name in task_tools):
+                raise ValueError("task task_tools must be an array of strings")
+            tasks.append(
+                {
+                    "id": str(item.get("id") or f"task_{index:03d}"),
+                    "task": task_name.strip(),
+                    "args": args,
+                    "dependencies": [str(dep) for dep in dependencies],
+                    "task_tools": [name.strip() for name in task_tools if name.strip()],
+                }
+            )
+        steps = [str(step).strip() for step in raw_steps] if isinstance(raw_steps, list) else [
+            f"{task['id']}: {task['task']}" for task in tasks
+        ]
+        tool_names = candidate.get("tool_names")
+        if tool_names is None:
+            tool_names = [task["task"] for task in tasks]
+        if not isinstance(tool_names, list) or not all(isinstance(name, str) for name in tool_names):
+            raise ValueError("plan output tool_names must be an array of strings")
     return {
-        "steps": [step.strip() for step in steps],
+        "steps": steps,
+        "tasks": tasks,
         "tool_names": tool_names,
         "summary": str(candidate.get("summary", "")).strip(),
         "source": "model",
     }
+
+# 加载 expert_models.yaml 配置文件，返回字典
+def _load_expert_models(config_path: Path) -> dict:
+    expert_config_path = config_path.parent / "expert_models.yaml"
+    if not expert_config_path.is_file():
+        return {}
+    config = read_yaml(expert_config_path)
+    models = config.get("expert_models", {}) if isinstance(config, dict) else {}
+    return models if isinstance(models, dict) else {}
+
+# 检查任务是否匹配模型的 task_types 或 role
+def _task_matches_model(task: dict, model_entry: dict) -> bool:
+    task_name = str(task.get("task", "")).lower()
+    task_tools = [str(name).lower() for name in task.get("task_tools", []) if isinstance(name, str)]
+    task_types = [str(name).lower() for name in model_entry.get("task_types", []) if isinstance(name, str)]
+    if task_name in task_types:
+        return True
+    if any(task_type in task_name or task_name in task_type for task_type in task_types):
+        return True
+    role = str(model_entry.get("role", "")).lower()
+    if role == "code_worker":
+        return any(keyword in task_name for keyword in ("code", "python", "debug", "unit_test", "function"))
+    if role == "light_text_worker":
+        return any(keyword in task_name for keyword in ("summarize", "classify", "rewrite", "extract", "text"))
+    return any(tool in task_types for tool in task_tools)
+
+# 根据计划 plan 和 expert_models.yaml 配置，选择每个任务的工具和专家模型
+def _select_resources_for_plan(plan: dict, config_path: Path) -> dict:
+    expert_models = _load_expert_models(config_path)
+    model_backed_tools = {"light_text_generation", "code_generation"}
+    selected_plan = deepcopy(plan)
+    tasks = selected_plan.get("tasks", [])
+    if not isinstance(tasks, list):
+        tasks = []
+        selected_plan["tasks"] = tasks
+    for task in tasks:
+        if not isinstance(task, dict):
+            continue
+        task_tools = task.get("task_tools", [])
+        if not isinstance(task_tools, list):
+            task_tools = []
+        task_tools = [tool for tool in task_tools if isinstance(tool, str) and tool.strip()]
+        selected_tool = task_tools[0] if task_tools else None
+        candidate_models = []
+        if selected_tool in model_backed_tools:
+            candidate_models = [
+                str(entry.get("model_id", model_key))
+                for model_key, entry in expert_models.items()
+                if isinstance(entry, dict) and _task_matches_model(task, entry)
+            ]
+        selected_model = candidate_models[0] if candidate_models else None
+        task["task_tools"] = task_tools
+        task["selected_tool"] = selected_tool
+        task["candidate_models"] = candidate_models
+        task["selected_model"] = selected_model
+        if selected_model:
+            task["selection_reason"] = (
+                f"Rule-based selection matched task `{task.get('task')}` to tool `{selected_tool}` "
+                f"and expert model `{selected_model}`."
+            )
+        elif selected_tool:
+            task["selection_reason"] = (
+                f"Rule-based selection chose tool `{selected_tool}`; no expert model is required or matched."
+            )
+        else:
+            task["selection_reason"] = "No candidate tool or expert model was available for this task."
+    selected_plan["resource_selection"] = {
+        "source": "rule_based",
+        "expert_model_count": len(expert_models),
+        "selected_task_count": len(tasks),
+    }
+    return selected_plan
 
 # 字典转人类可读的纯文本字符串
 def _plan_to_text(plan: dict) -> str:
@@ -311,6 +465,15 @@ def _plan_to_text(plan: dict) -> str:
     lines = ["Plan:"]
     for index, step in enumerate(steps, 1):
         lines.append(f"{index}. {step}")
+    tasks = plan.get("tasks") or []
+    if tasks:
+        lines.append("Task list:")
+        for task in tasks:
+            dependencies = task.get("dependencies") or []
+            dep_text = ", ".join(dependencies) if dependencies else "none"
+            task_tools = task.get("task_tools") or []
+            tool_text = ", ".join(task_tools) if task_tools else "none"
+            lines.append(f"- {task.get('id')}: {task.get('task')} tools={tool_text} deps={dep_text} args={json.dumps(task.get('args', {}), ensure_ascii=False)}")
     tool_names = plan.get("tool_names") or []
     if tool_names:
         lines.append("Suggested tools: " + ", ".join(tool_names))
@@ -640,16 +803,26 @@ def _build_plan_messages(messages: list[dict], tools_schema: list[dict]) -> list
         "Create a concise execution plan before the final AIMessage generation.\n"
         "Return exactly one valid JSON object and no markdown.\n"
         "The JSON object must contain:\n"
-        "- steps: a non-empty array of short strings.\n"
+        "- tasks: a non-empty array of task objects. Each task object has id, task, args, dependencies, task_tools.\n"
+        "- steps: a non-empty array of short strings for backward compatibility.\n"
         "- tool_names: an array of tool names that may be useful.\n"
         "- summary: a short string.\n\n"
+        "Follow HuggingGPT-style task planning: parse the request into a task list, decide execution order, "
+        "and express resource dependencies with dependencies or placeholders like <resource-task_001> in args. "
+        "The task field is an abstract task name generated from the user request, not a tool name; "
+        "put available concrete tools only in task_tools. "
+        "Do not select concrete models yet.\n\n"
         "Available tools JSON schema:\n"
         + json.dumps(tools_schema, ensure_ascii=False)
         + "\n\n"
         "Example:\n"
-        '{"steps":["Read the requested document.","Run the requested calculation.",'
-        '"Combine both results."],"tool_names":["file_reader","calculator"],'
-        '"summary":"Use independent tools first, then synthesize the answer."}'
+        '{"tasks":[{"id":"task_001","task":"read_local_file","args":{"path":"docs/agent_intro.txt"},'
+        '"dependencies":[],"task_tools":["file_reader"]},{"id":"task_002",'
+        '"task":"calculate_expression","args":{"expression":"23 * 17 + 9"},'
+        '"dependencies":[],"task_tools":["calculator"]}],'
+        '"steps":["Read the requested document.","Run the requested calculation."],'
+        '"tool_names":["file_reader","calculator"],'
+        '"summary":"Plan independent tasks first; model selection and execution happen later."}'
     )
     if plan_messages and plan_messages[0].get("role") == "system":
         plan_messages[0]["content"] += plan_instruction
@@ -736,6 +909,68 @@ def _generate_plan(
             return fallback, raw_text, {"type": type(exc).__name__, "message": str(exc)}
     raise ValueError("mode must be mock or prompt_json")
 
+
+def _default_tools_config(config_path: Path) -> Path:
+    return config_path.parent / "tools.yaml"
+
+
+def _synthesize_final_ai_message(
+    config_path: Path,
+    config: dict,
+    messages: list[dict],
+    selected_plan: dict,
+    task_results: list[dict],
+    mode: str,
+    schema_passing: str,
+) -> tuple[dict, str | None, dict | None, dict]:
+    user_request = _latest_user_text(messages)
+    fallback = rule_based_final_response(user_request, task_results)
+    if mode == "mock":
+        raw_text = json.dumps({"content": fallback["content"], "tool_calls": []}, ensure_ascii=False)
+        metadata = {
+            "schema_passing": schema_passing,
+            "requested_native_tools": schema_passing == "native_tools",
+            "native_tools_applied": None,
+            "fallback_to_prompt_injection": False,
+            "fallback_reason": None,
+            "input_token_count": None,
+            "output_token_count": None,
+            "total_token_count": None,
+            "schema_text_chars": 0,
+            "available_tool_names": [],
+            "mock_note": "mock mode uses the rule-based plan execution summary",
+        }
+        return fallback, raw_text, None, metadata
+    try:
+        final_messages = task_results_as_messages(user_request, selected_plan, task_results)
+        raw_text, metadata = _prompt_json_generate(
+            config_path,
+            config,
+            final_messages,
+            [],
+            schema_passing,
+        )
+        parsed_candidate, ai_message = _parse_model_output(raw_text)
+        if ai_message.get("tool_calls"):
+            raise ValueError("final synthesis must not request additional tool calls")
+        metadata["final_parsed_candidate"] = parsed_candidate
+        return ai_message, raw_text, None, metadata
+    except Exception as exc:
+        metadata = {
+            "schema_passing": schema_passing,
+            "requested_native_tools": schema_passing == "native_tools",
+            "native_tools_applied": None,
+            "fallback_to_prompt_injection": True,
+            "fallback_reason": f"{type(exc).__name__}: {exc}",
+            "input_token_count": None,
+            "output_token_count": None,
+            "total_token_count": None,
+            "schema_text_chars": 0,
+            "available_tool_names": [],
+        }
+        return fallback, None, {"type": type(exc).__name__, "message": str(exc)}, metadata
+
+
 # 顶层统一入口函数
 # 支持两种运行模式：mock模拟、prompt_json本地大模型推理。
 def generate_ai_message(
@@ -747,6 +982,9 @@ def generate_ai_message(
     artifact_stem: str | None = None,
     planning: str = "none",
     schema_passing: str = "prompt_injection",
+    tools_config: str | None = None,
+    toolset: str | None = None,
+    expert_config_path: str | None = None,
 ) -> dict:
     config_path, config = _load_model_config(model_config)
     messages = validate_messages(deepcopy(messages))
@@ -760,23 +998,63 @@ def generate_ai_message(
     generated_at = now_iso()
     backend = "mock" if mode == "mock" else config.get("model", {}).get("backend", "transformers")
     plan_record = None
+    task_results = None
     if planning == "plan_and_execute":
         plan, plan_raw_text, plan_error = _generate_plan(config_path, config, messages, tools_schema, mode)
+        plan = _select_resources_for_plan(plan, config_path)
+        execution_dir = Path(artifact_dir or "plan_execution")
+        if artifact_stem:
+            execution_dir = execution_dir / f"{artifact_stem}_plan_execution"
+        resolved_tools_config = Path(tools_config).resolve() if tools_config else _default_tools_config(config_path)
+        resolved_expert_config = Path(expert_config_path).resolve() if expert_config_path else config_path.parent / "expert_models.yaml"
+        execution_config = config.get("plan_execution", {})
+        if not isinstance(execution_config, dict):
+            execution_config = {}
+        task_results = execute_plan(
+            plan,
+            execution_dir,
+            tools_config=resolved_tools_config,
+            toolset=toolset,
+            expert_config_path=resolved_expert_config,
+            max_new_tokens=int(execution_config.get("max_new_tokens", 128)),
+        )
         plan_record = {
             "planning": planning,
             "mode": mode,
             "backend": backend,
             "raw_text": plan_raw_text,
             "plan": plan,
-            "status": "fallback" if plan_error else "success",
+            "task_results": task_results,
+            "execution_dir": str(execution_dir),
+            "tools_config": str(resolved_tools_config),
+            "toolset": toolset,
+            "expert_config_path": str(resolved_expert_config),
+            "status": "partial_or_error"
+            if any(item.get("status") != "success" for item in task_results)
+            else "fallback"
+            if plan_error
+            else "success",
             "error": plan_error,
             "generated_at": generated_at,
         }
-        messages_for_generation = _inject_plan_messages(messages, plan)
+        ai_message, raw_text, final_error, schema_metadata = _synthesize_final_ai_message(
+            config_path,
+            config,
+            messages,
+            plan,
+            task_results,
+            mode,
+            schema_passing,
+        )
+        parsed_candidate = {"content": ai_message["content"], "tool_calls": ai_message["tool_calls"]}
+        if final_error:
+            plan_record["final_synthesis_error"] = final_error
+        status = "success"
+        error = None
     else:
         messages_for_generation = messages
 
-    if mode == "mock":
+    if planning != "plan_and_execute" and mode == "mock":
         ai_message = _mock_generate(messages_for_generation)
         raw_text = json.dumps({"content": ai_message["content"], "tool_calls": ai_message["tool_calls"]}, ensure_ascii=False)
         parsed_candidate = {"content": ai_message["content"], "tool_calls": ai_message["tool_calls"]}
@@ -795,7 +1073,7 @@ def generate_ai_message(
         }
         status = "success"
         error = None
-    elif mode == "prompt_json":
+    elif planning != "plan_and_execute" and mode == "prompt_json":
         raw_text, schema_metadata = _prompt_json_generate(
             config_path,
             config,
@@ -812,7 +1090,7 @@ def generate_ai_message(
             ai_message = make_ai_message(PARSE_ERROR_CONTENT, [])
             status = "error"
             error = {"type": type(exc).__name__, "message": str(exc)}
-    else:
+    elif planning != "plan_and_execute":
         raise ValueError("mode must be mock or prompt_json")
 
     raw_record = {
@@ -826,6 +1104,7 @@ def generate_ai_message(
         "multi_tool_enabled": True,
         "planning": planning,
         "plan": plan_record["plan"] if plan_record else None,
+        "task_results": task_results,
         "schema_passing": schema_passing,
         "schema_metadata": schema_metadata,
     }
@@ -859,6 +1138,7 @@ def generate_ai_message(
         "status": status,
         "error": error,
         "plan": plan_record["plan"] if plan_record else None,
+        "task_results": task_results,
         "schema_metadata": schema_metadata,
     }
 

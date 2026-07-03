@@ -76,6 +76,13 @@ def _validate_runtime_input(payload: dict) -> dict:
     payload.setdefault("resume", False)
     if not isinstance(payload["resume"], bool):
         raise ValueError("resume must be boolean")
+    # cys add
+    payload.setdefault("planning", "none")
+    if payload["planning"] not in {"none", "plan_and_execute"}:
+        raise ValueError("planning must be none or plan_and_execute")
+    payload.setdefault("schema_passing", "prompt_injection")
+    if payload["schema_passing"] not in {"prompt_injection", "native_tools"}:
+        raise ValueError("schema_passing must be prompt_injection or native_tools")
     # 新增: prompt_switches 字段校验
     prompt_switches = payload.setdefault("prompt_switches", [])
     if not isinstance(prompt_switches, list):
@@ -252,6 +259,11 @@ def _run_single_turn(
                 mode,
                 str(output_dir / "llm_calls"),
                 f"llm_call_{llm_calls:03d}",
+                planning=runtime.get("planning", "none"),
+                schema_passing=runtime.get("schema_passing", "prompt_injection"),
+                tools_config=str(tools_file) if tools_file else None,
+                toolset=runtime.get("toolset"),
+                expert_config_path=str(model_file.parent / "expert_models.yaml") if model_file else None,
             )
             if not isinstance(llm_result, dict) or not isinstance(llm_result.get("ai_message"), dict):
                 raise ValueError("B4 result must contain an ai_message object")
