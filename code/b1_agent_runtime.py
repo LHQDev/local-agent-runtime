@@ -100,6 +100,15 @@ def _memory_context(selected_memory: dict) -> str:
     return "\n\n".join(sections)
 
 
+def _compose_system_prompt(base_prompt: str, memory_context: str = "", history_summary: str = "") -> str:
+    parts = [base_prompt.strip()]
+    if memory_context.strip():
+        parts.append(memory_context.strip())
+    if history_summary.strip():
+        parts.append(history_summary.strip())
+    return "\n\n".join(part for part in parts if part)
+
+
 def _default_llm_mode(model_config: Path) -> str:
     config = read_yaml(model_config)
     return config.get("runtime", {}).get("default_mode", "mock")
@@ -119,6 +128,8 @@ def _save_checkpoint(
     selected_memory: dict,
     execution_mode: str,
     output_dir: Path,
+    stage: str = "before_llm",
+    extra_state: dict | None = None,
 ) -> Path:
     """Save current Agent state to checkpoint.json."""
     checkpoint = {
@@ -131,8 +142,11 @@ def _save_checkpoint(
         "tools_schema": tools_schema,
         "selected_memory": selected_memory,
         "runtime_input": runtime,
+        "stage": stage,
         "saved_at": now_iso(),
     }
+    if extra_state:
+        checkpoint.update(extra_state)
     path = _checkpoint_path(output_dir)
     write_json(checkpoint, path)
     print(f"checkpoint saved: {path}")
@@ -222,13 +236,17 @@ def _run_single_turn(
     turn_index: int,
     *,
     raise_on_error: bool = True,
+    append_user: bool = True,
+    before_llm_callback=None,
+    checkpoint_callback=None,
 ) -> dict:
     """Run a single turn of the Agent loop starting from a HumanMessage.
 
     Returns a dict with keys: messages, tool_rounds, llm_calls, turns,
     final_answer, status, terminal_error, all_tool_messages.
     """
-    messages.append({"role": "user", "content": user_input})
+    if append_user:
+        messages.append({"role": "user", "content": user_input})
     turns = []
     all_tool_messages = []
     final_answer = ""
@@ -236,6 +254,15 @@ def _run_single_turn(
     terminal_error = None
 
     while True:
+        if before_llm_callback:
+            callback_result = before_llm_callback(messages, llm_calls, tool_rounds)
+            if isinstance(callback_result, dict):
+                messages = callback_result.get("messages", messages)
+                llm_calls += callback_result.get("llm_calls_added", 0)
+            elif isinstance(callback_result, list):
+                messages = callback_result
+        if checkpoint_callback:
+            checkpoint_callback(messages, tool_rounds, llm_calls, "before_llm")
         llm_calls += 1
         turn_start = perf_counter()
         if execution_mode == "fixture":
@@ -317,6 +344,8 @@ def _run_single_turn(
         tool_rounds += 1
         messages.extend(tool_messages)
         all_tool_messages.extend(tool_messages)
+        if checkpoint_callback:
+            checkpoint_callback(messages, tool_rounds, llm_calls, "after_tool")
         turn["tool_messages"] = tool_messages
         turn["latency_ms"] = round((perf_counter() - turn_start) * 1000, 3)
         turns.append(turn)
@@ -363,6 +392,7 @@ def _check_prompt_switch(
 def _run_conversation_loop(
     runtime: dict,
     system_prompt: str,
+    memory_context: str,
     messages: list[dict],
     tools_schema: list[dict],
     tools_file: Path | None,
@@ -393,6 +423,10 @@ def _run_conversation_loop(
     llm_calls_total = 0
     trace_compress_events: list[dict] = []
     trace_prompt_events: list[dict] = []
+    history_summary = ""
+    current_prompt_base = system_prompt
+    current_system_prompt = _compose_system_prompt(current_prompt_base, memory_context, history_summary)
+    resume_without_user_append = False
 
     if selected_memory.get("status") in {"partial", "error"}:
         warnings.append("memory selection completed with errors")
@@ -418,6 +452,10 @@ def _run_conversation_loop(
         tools_schema = checkpoint["tools_schema"]
         selected_memory = checkpoint["selected_memory"]
         execution_mode = checkpoint["execution_mode"]
+        current_prompt_base = checkpoint.get("current_prompt_base", current_prompt_base)
+        memory_context = checkpoint.get("memory_context", memory_context)
+        history_summary = checkpoint.get("history_summary", history_summary)
+        resume_without_user_append = True
         # Build turn_inputs from remaining turns (skip completed ones)
         all_turn_inputs = [{"user_input": runtime["user_input"], "source": "initial"}]
         for t in runtime.get("turns", []):
@@ -434,7 +472,7 @@ def _run_conversation_loop(
             turn_inputs.append({"user_input": t["user_input"], "source": "batch"})
 
         turn_index = 1
-        current_system_prompt = system_prompt
+        current_system_prompt = _compose_system_prompt(current_prompt_base, memory_context, history_summary)
     conversation_stopped = False
 
     # CLI mode: if all pre-defined turns are done (e.g. after checkpoint resume),
@@ -456,7 +494,10 @@ def _run_conversation_loop(
                         prompt_name = parts[1].strip()
                         prompt_path = f"../prompts/{prompt_name}.txt"
                         try:
-                            current_system_prompt = _reload_system_prompt(prompt_path, input_file)
+                            current_prompt_base = _reload_system_prompt(prompt_path, input_file)
+                            current_system_prompt = _compose_system_prompt(current_prompt_base, memory_context, history_summary)
+                            if conversation_messages and conversation_messages[0]["role"] == "system":
+                                conversation_messages[0]["content"] = current_system_prompt
                             print(f"已切换为 {prompt_name}.txt")
                         except Exception as exc:
                             print(f"切换失败: {exc}")
@@ -477,41 +518,64 @@ def _run_conversation_loop(
         if prompt_switches:
             new_prompt = _check_prompt_switch(turn_index, prompt_switches, input_file)
             if new_prompt:
-                current_system_prompt = new_prompt
+                current_prompt_base = new_prompt
+                current_system_prompt = _compose_system_prompt(current_prompt_base, memory_context, history_summary)
+                if conversation_messages and conversation_messages[0]["role"] == "system":
+                    conversation_messages[0]["content"] = current_system_prompt
                 print(f"prompt switched at turn {turn_index}")
                 trace_prompt_events.append({
                     "event": "prompt_switch",
                     "at_turn": turn_index,
                 })
 
-        # Check if compression is needed before this turn
-        if execution_mode == "integrated" and model_file is not None:
+        def _prepare_before_llm(current_messages: list[dict], current_llm_calls: int, _tool_rounds: int) -> dict:
+            nonlocal conversation_messages, history_summary
+            if current_messages and current_messages[0]["role"] == "system":
+                current_messages[0]["content"] = _compose_system_prompt(current_prompt_base, memory_context, history_summary)
+            if execution_mode != "integrated" or model_file is None:
+                return {"messages": current_messages, "llm_calls_added": 0}
             from b1_compression import _compress_history, _get_max_input_tokens
 
             max_tokens = _get_max_input_tokens(model_file)
-            before_len = len(conversation_messages)
-            conversation_messages = _compress_history(
-                conversation_messages,
+            compression_result = _compress_history(
+                current_messages,
                 max_tokens,
                 str(model_file),
                 str(output_dir),
-                llm_calls_total + 1,
+                current_llm_calls + 1,
+                mode,
             )
-            if len(conversation_messages) < before_len:
+            compressed_messages = compression_result["messages"]
+            if compression_result.get("compressed"):
+                summary_block = compression_result.get("summary_block", "")
+                history_summary = _compose_system_prompt(history_summary, "", summary_block) if history_summary else summary_block
+                if compressed_messages and compressed_messages[0]["role"] == "system":
+                    compressed_messages[0]["content"] = _compose_system_prompt(current_prompt_base, memory_context, history_summary)
                 trace_compress_events.append({
                     "event": "compress",
-                    "before_messages": before_len,
-                    "after_messages": len(conversation_messages),
+                    "before_messages": compression_result.get("before_messages"),
+                    "after_messages": compression_result.get("after_messages"),
+                    "estimated_tokens": compression_result.get("estimated_tokens"),
+                    "compressed_messages": compression_result.get("compressed_messages"),
                     "at_turn": turn_index,
-                    "at_llm_call": llm_calls_total,
+                    "at_llm_call": current_llm_calls,
+                    "summary_llm_call": compression_result.get("summary_llm_call"),
                 })
+                return {"messages": compressed_messages, "llm_calls_added": 1}
+            return {"messages": compressed_messages, "llm_calls_added": 0}
 
-        # Save checkpoint before this turn
-        if execution_mode == "integrated":
+        def _checkpoint_current_turn(current_messages: list[dict], turn_tool_rounds: int, current_llm_calls: int, stage: str) -> None:
+            if execution_mode != "integrated":
+                return
             _save_checkpoint(
-                conversation_messages, tool_rounds_total, llm_calls_total,
+                current_messages, tool_rounds_total + turn_tool_rounds, current_llm_calls,
                 runtime, turn_index, tools_schema, selected_memory,
-                execution_mode, output_dir,
+                execution_mode, output_dir, stage,
+                {
+                    "current_prompt_base": current_prompt_base,
+                    "memory_context": memory_context,
+                    "history_summary": history_summary,
+                },
             )
 
         turn_outdir = output_dir / f"turn_{turn_index}"
@@ -519,7 +583,7 @@ def _run_conversation_loop(
 
         # Ensure SystemMessage reflects current prompt
         if conversation_messages and conversation_messages[0]["role"] == "system":
-            conversation_messages[0]["content"] = current_system_prompt
+            conversation_messages[0]["content"] = _compose_system_prompt(current_prompt_base, memory_context, history_summary)
 
         llm_calls_before = llm_calls_total
         turn_result = _run_single_turn(
@@ -537,7 +601,11 @@ def _run_conversation_loop(
             fixture_data,
             turn_index,
             raise_on_error=raise_on_error,
+            append_user=not resume_without_user_append,
+            before_llm_callback=_prepare_before_llm,
+            checkpoint_callback=_checkpoint_current_turn,
         )
+        resume_without_user_append = False
         conversation_messages = turn_result["messages"]
         llm_calls_total = turn_result["llm_calls"]
         tool_rounds_total += turn_result["tool_rounds"]
@@ -593,7 +661,10 @@ def _run_conversation_loop(
                             prompt_name = parts[1].strip()
                             prompt_path = f"../prompts/{prompt_name}.txt"
                             try:
-                                current_system_prompt = _reload_system_prompt(prompt_path, input_file)
+                                current_prompt_base = _reload_system_prompt(prompt_path, input_file)
+                                current_system_prompt = _compose_system_prompt(current_prompt_base, memory_context, history_summary)
+                                if conversation_messages and conversation_messages[0]["role"] == "system":
+                                    conversation_messages[0]["content"] = current_system_prompt
                                 print(f"已切换为 {prompt_name}.txt")
                             except Exception as exc:
                                 print(f"切换失败: {exc}")
@@ -631,6 +702,13 @@ def _run_conversation_loop(
         "turns": all_turns,
         "final_answer_path": "final_answer.md",
         "memory_save": {"requested": runtime["save_memory"], "status": "not_requested"},
+        "memory_retrieval": {
+            "mode": runtime.get("memory_retrieval_mode", "fixture" if execution_mode == "fixture" else "manual"),
+            "top_k": runtime.get("memory_top_k"),
+            "use_global_memory": runtime.get("use_global_memory"),
+            "selected_ids": [item.get("memory_id") for item in selected_memory.get("selected_memory_docs", [])],
+            "status": selected_memory.get("status"),
+        },
         "warnings": warnings,
         "error": final_error,
         "compress_events": trace_compress_events,
@@ -713,7 +791,7 @@ def run_agent(
     print(f"user_input: {runtime['user_input']}")
     execution_mode = runtime["execution_mode"]
     prompt_path = resolve_from_file(runtime["system_prompt_path"], input_file)
-    system_prompt = read_text(prompt_path).strip()
+    base_system_prompt = read_text(prompt_path).strip()
     fixture_data = None
     tools_file = memory_file = model_file = None
     if execution_mode == "fixture":
@@ -766,8 +844,7 @@ def run_agent(
         tools_schema = get_tools_schema(str(tools_file), runtime["toolset"], str(output_dir))
         mode = llm_mode or _default_llm_mode(model_file)
     memory_context = _memory_context(selected_memory)
-    if memory_context:
-        system_prompt = f"{system_prompt}\n\n{memory_context}"
+    system_prompt = _compose_system_prompt(base_system_prompt, memory_context)
     messages = [
         {"role": "system", "content": system_prompt},
     ]
@@ -783,11 +860,12 @@ def run_agent(
         warnings.append("memory selection completed with errors")
 
     # --- multi-turn or single-turn execution ---
-    has_multiple_turns = bool(runtime.get("turns")) or runtime.get("cli_mode")
+    has_multiple_turns = bool(runtime.get("turns")) or runtime.get("cli_mode") or runtime.get("resume") or execution_mode == "integrated"
     if has_multiple_turns:
         return _run_conversation_loop(
             runtime=runtime,
-            system_prompt=system_prompt,
+            system_prompt=base_system_prompt,
+            memory_context=memory_context,
             messages=messages,
             tools_schema=tools_schema,
             tools_file=tools_file,
@@ -917,6 +995,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--llm_mode", choices=["mock", "prompt_json"], default=None)
     parser.add_argument("--outdir", required=True)
     parser.add_argument("--cli", action="store_true", help="Enable CLI interactive multi-turn mode")
+    parser.add_argument("--resume", action="store_true", help="Resume from checkpoint.json in outdir")
     parser.add_argument("--batch", help="Path to batch_input.json for batch mode")
     parser.add_argument("--max_workers", type=int, default=1, help="Max parallel tasks in batch mode (default 1)")
     return parser
@@ -949,9 +1028,12 @@ def main(argv: list[str] | None = None) -> int:
         outdir = resolve_cli_path(args.outdir)
         outdir.mkdir(parents=True, exist_ok=True)
 
-        if args.cli:
+        if args.cli or args.resume:
             runtime_payload = read_json(input_path)
-            runtime_payload["cli_mode"] = True
+            if args.cli:
+                runtime_payload["cli_mode"] = True
+            if args.resume:
+                runtime_payload["resume"] = True
             # Write temp input next to the original file so relative paths resolve correctly
             temp_input = input_path.parent / "_runtime_input_cli.json"
             write_json(runtime_payload, temp_input)
