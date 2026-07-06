@@ -11,7 +11,7 @@ import sys
 from common.io_utils import read_json
 from common.path_utils import resolve_cli_path
 
-from .evaluation import run_batch_tool_call_eval
+from .evaluation import run_batch_tool_call_eval, run_schema_passing_batch_eval
 from .generation import SCHEMA_PASSING_MODES
 from .service import compare_schema_passing_methods, generate_ai_message
 
@@ -26,6 +26,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--planning", choices=["none", "plan_and_execute"])
     parser.add_argument("--schema_passing", choices=sorted(SCHEMA_PASSING_MODES))
     parser.add_argument("--compare_schema_passing", action="store_true")
+    parser.add_argument("--schema_passing_batch_eval")
     parser.add_argument("--batch_eval")
     parser.add_argument("--outdir", required=True)
     return parser
@@ -38,6 +39,16 @@ def main(argv: list[str] | None = None) -> int:
         outdir = resolve_cli_path(args.outdir)
         tools_schema = read_json(resolve_cli_path(args.tools_schema))
         # 批处理模式
+        if args.schema_passing_batch_eval:
+            run_schema_passing_batch_eval(
+                str(resolve_cli_path(args.schema_passing_batch_eval)),
+                tools_schema,
+                str(outdir),
+                model_config_override=args.model_config,
+                mode_override=args.mode,
+            )
+            print(outdir / "schema_passing_batch_report.json")
+            return 0
         if args.batch_eval:
             run_batch_tool_call_eval(
                 str(resolve_cli_path(args.batch_eval)),

@@ -12,9 +12,13 @@ from b4.evaluation import (
     _average_number,
     _batch_messages,
     _expected_calls,
+    _expected_tool_names,
     _load_batch_eval_config,
+    _load_schema_passing_eval_config,
     _match_expected_tool_calls,
+    _predicted_tool_names,
     run_batch_tool_call_eval,
+    run_schema_passing_batch_eval,
 )
 from b4.generation import (
     PARSE_ERROR_CONTENT,
