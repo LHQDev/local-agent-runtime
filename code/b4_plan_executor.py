@@ -4,9 +4,8 @@ import argparse
 import json
 from pathlib import Path
 
-from b4_local_agent_llm import _select_resources_for_plan
+from b4.planning import _select_resources_for_plan, execute_plan, rule_based_final_response
 from common.io_utils import read_json, write_json
-from agent.code.plan_runtime import execute_plan, rule_based_final_response
 
 
 def _project_root() -> Path:
