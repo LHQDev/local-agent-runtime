@@ -18,16 +18,17 @@ def bootstrap_project_root() -> Path:
 
 
 def resolve_path(path: str | Path, base_dir: str | Path) -> Path:
+    '''把相对路径按指定的 base_dir 解析'''
     # Resolve relative paths against an explicit base, not whichever cwd a caller happens to use.
-    candidate = Path(path).expanduser()
+    candidate = Path(path).expanduser() # 把 ~ 替换成当前用户的 home 目录
     if not candidate.is_absolute():
-        candidate = Path(base_dir) / candidate
-    return candidate.resolve()
+        candidate = Path(base_dir) / candidate 
+    return candidate.resolve() # resolve 处理../. 等
 
 
 def resolve_cli_path(path: str | Path) -> Path:
     # CLI arguments are interpreted relative to the shell working directory.
-    return resolve_path(path, Path.cwd())
+    return resolve_path(path, Path.cwd()) # 列出当前工作目录
 
 
 def resolve_from_file(path: str | Path, containing_file: str | Path) -> Path:
