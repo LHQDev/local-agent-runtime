@@ -348,6 +348,39 @@ def _load_batch_eval_config(path: str | Path) -> tuple[Path, dict]:
     return config_path, config
 
 
+def _write_batch_tool_call_summary(report: dict, path: Path) -> Path:
+    """写出便于展示的多模型工具调用评估汇总。"""
+    lines = [
+        "# B4 Batch Tool-Call Evaluation Summary",
+        "",
+        f"- Generated at: `{report['generated_at']}`",
+        f"- Cases: `{report['total_cases']}`",
+        f"- Tools: `{', '.join(report['available_tool_names'])}`",
+        f"- Exact args: `{report['exact_args']}`",
+        "",
+        "| model | series | parse success | tool name success | tool call success | avg input tokens | avg output tokens | avg total tokens |",
+        "|---|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    for item in report["models"]:
+        total = item["total_cases"]
+        lines.append(
+            "| {model} | {series} | {parse_ok}/{total} | {name_ok}/{total} | {call_ok}/{total} | {input_tokens} | {output_tokens} | {total_tokens} |".format(
+                model=item["label"],
+                series=item.get("series", ""),
+                parse_ok=item["parse_success_count"],
+                name_ok=item["tool_name_success_count"],
+                call_ok=item["tool_call_success_count"],
+                total=total,
+                input_tokens=item["avg_input_tokens"],
+                output_tokens=item["avg_output_tokens"],
+                total_tokens=item["avg_total_tokens"],
+            )
+        )
+    lines.append("")
+    write_text("\n".join(lines), path)
+    return path
+
+
 def run_batch_tool_call_eval(
     batch_config_path: str,
     tools_schema: list[dict],
@@ -377,6 +410,8 @@ def run_batch_tool_call_eval(
         if not isinstance(model_entry, dict):
             raise ValueError("each model entry must be an object")
         model_id = _safe_id(str(model_entry.get("id", f"model_{model_index}")))
+        model_label = str(model_entry.get("label", model_id))
+        model_series = str(model_entry.get("series", ""))
         model_config_setting = model_entry.get("model_config")
         if not isinstance(model_config_setting, str):
             raise ValueError(f"model entry {model_id} requires model_config")
@@ -407,9 +442,12 @@ def run_batch_tool_call_eval(
             ai_message = result["ai_message"]
             predicted_calls = ai_message.get("tool_calls", [])
             expected = _expected_calls(case)
-            match = _match_expected_tool_calls(expected, predicted_calls, exact_args)
+            has_final_content = bool(ai_message.get("content", "").strip())
+            tool_call_success, match = _tool_call_success(expected, predicted_calls, has_final_content, exact_args)
             record = {
                 "model_id": model_id,
+                "model_label": model_label,
+                "model_series": model_series,
                 "case_id": case_id,
                 "mode": mode,
                 "planning": planning,
@@ -418,8 +456,12 @@ def run_batch_tool_call_eval(
                 "error": result["error"],
                 "expected_tool_calls": expected,
                 "predicted_tool_calls": predicted_calls,
+                "has_final_content": has_final_content,
                 "match": match,
-                "success": result["status"] == "success" and match["all_expected_matched"],
+                "parse_success": result["status"] == "success",
+                "tool_name_success": result["status"] == "success" and _tool_name_success(expected, predicted_calls, has_final_content),
+                "tool_call_success": result["status"] == "success" and tool_call_success,
+                "success": result["status"] == "success" and tool_call_success,
                 "input_token_count": result["schema_metadata"].get("input_token_count"),
                 "output_token_count": result["schema_metadata"].get("output_token_count"),
                 "total_token_count": result["schema_metadata"].get("total_token_count"),
@@ -433,15 +475,25 @@ def run_batch_tool_call_eval(
         total_cases = len(case_records)
         success_count = sum(1 for item in case_records if item["success"])
         parse_error_count = sum(1 for item in case_records if item["status"] != "success")
+        parse_success_count = sum(1 for item in case_records if item["parse_success"])
+        tool_name_success_count = sum(1 for item in case_records if item["tool_name_success"])
+        tool_call_success_count = sum(1 for item in case_records if item["tool_call_success"])
         model_reports.append(
             {
                 "model_id": model_id,
-                "label": model_entry.get("label", model_id),
+                "label": model_label,
+                "series": model_series,
                 "model_config": model_config,
                 "mode": mode,
                 "planning": planning,
                 "schema_passing": schema_passing,
                 "total_cases": total_cases,
+                "parse_success_count": parse_success_count,
+                "parse_success_rate": round(parse_success_count / total_cases, 4) if total_cases else 0.0,
+                "tool_name_success_count": tool_name_success_count,
+                "tool_name_success_rate": round(tool_name_success_count / total_cases, 4) if total_cases else 0.0,
+                "tool_call_success_count": tool_call_success_count,
+                "tool_call_success_rate": round(tool_call_success_count / total_cases, 4) if total_cases else 0.0,
                 "success_count": success_count,
                 "failure_count": total_cases - success_count,
                 "success_rate": round(success_count / total_cases, 4) if total_cases else 0.0,
@@ -468,4 +520,5 @@ def run_batch_tool_call_eval(
         "case_records": all_case_records,
     }
     write_json(report, output_dir / "batch_tool_call_eval_report.json")
+    _write_batch_tool_call_summary(report, output_dir / "batch_tool_call_eval_summary.md")
     return report

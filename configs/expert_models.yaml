@@ -8,8 +8,8 @@ expert_models:
     backend: transformers
     local_files_only: true
     trust_remote_code: true
-    torch_dtype: float32
-    device_map: cpu
+    torch_dtype: bfloat16
+    device_map: auto
     task_types:
       - summarize_short_text
       - classify_intent
@@ -25,8 +25,8 @@ expert_models:
     backend: transformers
     local_files_only: true
     trust_remote_code: true
-    torch_dtype: float32
-    device_map: cpu
+    torch_dtype: bfloat16
+    device_map: auto
     task_types:
       - generate_code
       - explain_code

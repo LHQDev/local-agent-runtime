@@ -1,5 +1,0 @@
-{
-  "role": "assistant",
-  "content": "The agent_intro.txt explains that agent systems include a model, tools, memory, and an execution loop, with tool calling enabling the use of local files, calculations, and results in later answers. The calculation 23 * 17 + 9 equals 400.",
-  "tool_calls": []
-}
