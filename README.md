@@ -7,7 +7,7 @@
 | 模块 | 入口文件 | 职责 |
 |---|---|---|
 | B1 | `code/b1_agent_runtime.py` | Agent 总控、消息管理、循环控制和产物汇总。 |
-| B2 | `code/b2_run_skill.py` | 独立运行五个基础 Skill，并提供四个扩展 Skill。 |
+| B2 | `code/b2_run_skill.py` | 独立运行五个基础 Skill，并提供五个扩展 Skill。 |
 | B3 | `code/b3_tool_layer.py` | 生成 tools schema，校验并执行 tool calls。 |
 | B4 | `code/b4_local_agent_llm.py` | 使用 mock 或本地 LLM 生成标准 AIMessage，不执行工具。 |
 | B5 | `code/b5_memory.py` | 查找、截断、保存 memory 文档并维护索引。 |
@@ -93,13 +93,13 @@ B2 和 B3 使用以下 JSON 对象记录一次 Skill 执行：
 
 入口：`code/b2_run_skill.py`
 
-B2 的基础验收工具集包含 `calculator`、`file_reader`、`local_file_search`、`table_analyzer`、`format_converter` 五个 Skill。扩展部分在不改变基础命令入口的前提下，增加 `read_then_convert`、`python_sandbox`、`python_unit_test_sandbox` 和 `web_search` 四个 Skill，并同步注册到 B3 的 `extended_tools` 工具集，便于后续被 Agent 以 tool call 方式调用。
+B2 的基础验收工具集包含 `calculator`、`file_reader`、`local_file_search`、`table_analyzer`、`format_converter` 五个 Skill。扩展部分在不改变基础命令入口的前提下，增加 `document_reader`、`read_then_convert`、`python_sandbox`、`python_unit_test_sandbox` 和 `web_search` 五个 Skill，并同步注册到 B3 的 `extended_tools` 工具集，便于后续被 Agent 以 tool call 方式调用。
 
 ### 3.1 通用命令行输入
 
 | 参数 | 说明 |
 |---|---|
-| `--skill` | Skill 名称：`calculator`、`file_reader`、`local_file_search`、`table_analyzer`、`format_converter`、`read_then_convert`、`python_sandbox`、`python_unit_test_sandbox` 或 `web_search`。 |
+| `--skill` | Skill 名称：`calculator`、`file_reader`、`local_file_search`、`table_analyzer`、`format_converter`、`document_reader`、`read_then_convert`、`python_sandbox`、`python_unit_test_sandbox` 或 `web_search`。 |
 | `--input` | 对应 Skill 的 JSON 输入文件。顶层必须是 JSON 对象。 |
 | `--outdir` | B2 输出目录。 |
 | `--data_root` | 可选的数据根目录；未提供时使用项目的 `data/`。 |
@@ -113,6 +113,7 @@ B2 的基础验收工具集包含 `calculator`、`file_reader`、`local_file_sea
 | local_file_search | `data/tool_inputs/tool_input_file_search.json` | `query`、`root_dir`、`file_types`、`top_k`。 | `tool_input_file_search_error.json` |
 | table_analyzer | `data/tool_inputs/tool_input_table_analyzer.json` | `path`：CSV/TSV 路径；`max_rows_preview`；`describe`。 | `tool_input_table_analyzer_error.json` |
 | format_converter | `data/tool_inputs/tool_input_format_converter.json` | `text`；`target_format`：`markdown` 或 `json`；可选 `output_filename`。 | `tool_input_format_converter_error.json` |
+| document_reader | `data/tool_inputs/tool_input_document_reader.json` | `path`：PDF/DOCX/PPTX 路径；`max_chars`：最大返回字符数。 | `tool_input_document_reader_error.json` |
 | read_then_convert | `data/tool_inputs/tool_input_read_then_convert.json` | `path`、`target_format`、`max_chars`、`output_filename`。 | `tool_input_read_then_convert_error.json` |
 | python_sandbox | `data/tool_inputs/tool_input_python_sandbox.json` | `code`、`timeout_seconds`、`max_output_chars`。 | `tool_input_python_sandbox_error.json` |
 | python_unit_test_sandbox | `data/tool_inputs/tool_input_python_unit_test_sandbox.json` | `code`、`tests`、`timeout_seconds`、`max_output_chars`；每个测试包含 `expression` 和 `expected`。 | `tool_input_python_unit_test_sandbox_error.json` |
@@ -135,6 +136,7 @@ python b2_run_skill.py --skill format_converter --input ../data/tool_inputs/tool
 扩展 Skill：
 
 ```bash
+python b2_run_skill.py --skill document_reader --input ../data/tool_inputs/tool_input_document_reader.json --outdir ../outputs/B2_skills
 python b2_run_skill.py --skill read_then_convert --input ../data/tool_inputs/tool_input_read_then_convert.json --outdir ../outputs/B2_skills
 python b2_run_skill.py --skill python_sandbox --input ../data/tool_inputs/tool_input_python_sandbox.json --outdir ../outputs/B2_skills
 python b2_run_skill.py --skill python_unit_test_sandbox --input ../data/tool_inputs/tool_input_python_unit_test_sandbox.json --outdir ../outputs/B2_skills
@@ -144,6 +146,8 @@ python b2_run_skill.py --skill web_search --input ../data/tool_inputs/tool_input
 ### 3.4 B2 扩展说明
 
 `local_file_search` 在基础文件检索能力上做了增强：会从查询语句中提取规范化关键词，按词频、路径命中和片段命中综合排序，并在结果中返回 `query_terms`、`line_number`、`matched_terms`、`score` 和 `snippet`。这样 B3/B1 调用搜索工具后，不只知道哪个文件命中，还能定位命中行和命中词，便于模型继续读取或引用局部内容。
+
+`document_reader` 用于读取本地 PDF、DOCX 和 PPTX 文档文本。它保持和 `file_reader` 相同的路径安全边界，只允许读取配置的 `data_root` 内文件；DOCX/PPTX 通过解析 Office Open XML 中的文本节点实现，PDF 通过解析常见文本流实现，并在结果中返回 `file_type`、`metadata`、`warnings` 和 `truncated`，便于 Agent 判断是否需要继续分块或换用 OCR。
 
 `read_then_convert` 是组合型 Skill，内部先调用 `file_reader` 读取本地 txt/md 文件，再调用 `format_converter` 把文本转换成 Markdown 或 JSON，并把转换结果写入输出目录。它用于验证 B2 工具函数可以被复用和编排，不需要在 Agent 层重复实现“读取后转换”的业务流程。
 
@@ -159,13 +163,14 @@ B2 入口会校验输入 JSON 顶层必须是对象，成功输出也必须是�
 
 ```bash
 python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset extended_tools --export_schema --outdir ../outputs/B3_tools/extended
+python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset extended_tools --tool_calls ../data/messages/b3_tool_call_document_reader_valid.json --execute --outdir ../outputs/B3_tools/document_reader
 python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset extended_tools --tool_calls ../data/messages/b3_tool_call_read_then_convert_valid.json --execute --outdir ../outputs/B3_tools/read_then_convert
 python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset extended_tools --tool_calls ../data/messages/b3_tool_call_python_sandbox_valid.json --execute --outdir ../outputs/B3_tools/python_sandbox
 python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset extended_tools --tool_calls ../data/messages/b3_tool_call_python_unit_test_sandbox_valid.json --execute --outdir ../outputs/B3_tools/python_unit_test_sandbox
 python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset extended_tools --tool_calls ../data/messages/b3_tool_call_web_search_valid.json --execute --outdir ../outputs/B3_tools/web_search
 ```
 
-基础工具集导出时预期 `tool_count=5`；扩展工具集导出时预期 `tool_count=9`。
+基础工具集导出时预期 `tool_count=5`；扩展工具集导出时预期 `tool_count=10`。
 
 ### 3.5 B2 输出
 
@@ -176,6 +181,7 @@ python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset extended_
 | `outputs/B2_skills/local_file_search_result.json` | JSON 对象（SkillResult） | 文件搜索结果；包含查询词、路径、匹配分数、命中行、命中词和片段。 |
 | `outputs/B2_skills/table_analyzer_result.json` | JSON 对象（SkillResult） | 表格行列数、列名、预览和数值列统计。 |
 | `outputs/B2_skills/format_converter_result.json` | JSON 对象（SkillResult） | 转换后的 Markdown 或 JSON 文本，以及生成文件路径。 |
+| `outputs/B2_skills/document_reader_result.json` | JSON 对象（SkillResult） | PDF/DOCX/PPTX 文档读取结果；包含正文、来源、文件类型、元数据、告警和截断标志。 |
 | `outputs/B2_skills/read_then_convert_result.json` | JSON 对象（SkillResult） | 读取文件后的转换结果，包含来源、截断标志、目标格式和生成文件路径。 |
 | `outputs/B2_skills/python_sandbox_result.json` | JSON 对象（SkillResult） | 受限 Python 片段运行结果，包含 stdout、stderr、returncode、超时和截断状态。 |
 | `outputs/B2_skills/python_unit_test_sandbox_result.json` | JSON 对象（SkillResult） | 受限 Python 单元测试结果，包含通过数、失败数、逐用例实际值和错误信息。 |
@@ -413,6 +419,7 @@ B1 支持两种明确的执行模式：`fixture` 用于完全隔离的个人演�
 | `data/runtime_input_3.json` | local_file_search 任务。 |
 | `data/runtime_input_4.json` | table_analyzer 任务。 |
 | `data/runtime_input_5.json` | format_converter 任务。 |
+| `data/runtime_input_b2_document_reader.json` | B2 document_reader 端到端任务，读取 PDF 文档并总结要点。 |
 | `data/runtime_input_b2_python_unit_test_sandbox.json` | B2 python_unit_test_sandbox 端到端任务，验证用户代码并总结通过/失败测试用例。 |
 | `data/runtime_input_b2_web_search.json` | B2 web_search 端到端任务，使用 mock 搜索结果验证 Agent 调用联网搜索 Skill 的链路。 |
 | `data/runtime_input_b5_auto_memory.json` | B5 自动检索 memory 集成任务，使用 `memory_retrieval_mode=vector` 自动召回相关记忆。 |
@@ -554,6 +561,7 @@ system → user → assistant(tool_calls) → tool → assistant(final)
 | `local_file_search_result.json` | `b2_run_skill.py` | local_file_search 最近一次 SkillResult。 | JSON 对象 |
 | `table_analyzer_result.json` | `b2_run_skill.py` | table_analyzer 最近一次 SkillResult。 | JSON 对象 |
 | `format_converter_result.json` | `b2_run_skill.py` | format_converter 最近一次 SkillResult，包含 `formatted_text` 和 `generated_file_path`。 | JSON 对象 |
+| `document_reader_result.json` | `b2_run_skill.py` | document_reader 最近一次 SkillResult，包含文档正文、文件类型、元数据和告警。 | JSON 对象 |
 | `read_then_convert_result.json` | `b2_run_skill.py` | read_then_convert 最近一次 SkillResult，包含读取来源、转换格式和生成文件路径。 | JSON 对象 |
 | `python_sandbox_result.json` | `b2_run_skill.py` | python_sandbox 最近一次 SkillResult，包含 stdout、stderr、returncode 和运行限制状态。 | JSON 对象 |
 | `python_unit_test_sandbox_result.json` | `b2_run_skill.py` | python_unit_test_sandbox 最近一次 SkillResult，包含 passed/failed 统计和逐用例结果。 | JSON 对象 |

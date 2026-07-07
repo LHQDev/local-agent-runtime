@@ -65,6 +65,14 @@ SKILL_META = [
         "error": "tool_input_format_converter_error.json",
     },
     {
+        "name": "document_reader",
+        "label": "Document Reader",
+        "category": "扩展",
+        "description": "读取 data 目录下的 PDF/DOCX/PPTX 文档文本。",
+        "normal": "tool_input_document_reader.json",
+        "error": "tool_input_document_reader_error.json",
+    },
+    {
         "name": "read_then_convert",
         "label": "Read + Convert",
         "category": "扩展",
