@@ -25,6 +25,7 @@ const el = {
   lastLatency: document.querySelector("#lastLatency"),
   copyBtn: document.querySelector("#copyBtn"),
   refreshHistoryBtn: document.querySelector("#refreshHistoryBtn"),
+  clearHistoryBtn: document.querySelector("#clearHistoryBtn"),
   historyList: document.querySelector("#historyList"),
   outputDir: document.querySelector("#outputDir"),
 };
@@ -176,6 +177,17 @@ async function refreshHistory() {
   }
 }
 
+async function clearHistory() {
+  if (!window.confirm("确定清空 WebUI 运行日志吗？")) return;
+  try {
+    const payload = await fetchJson("/api/clear_history", {method: "POST"});
+    renderHistory(payload.records || []);
+    setHint(`cleared ${payload.cleared_records ?? 0} log records`, "success");
+  } catch (error) {
+    setHint(error.message, "error");
+  }
+}
+
 async function runSkill() {
   if (!state.selected) return;
   let input;
@@ -247,6 +259,7 @@ async function init() {
   el.runBtn.addEventListener("click", runSkill);
   el.copyBtn.addEventListener("click", copyResult);
   el.refreshHistoryBtn.addEventListener("click", refreshHistory);
+  el.clearHistoryBtn.addEventListener("click", clearHistory);
   renderSkills();
   if (state.skills.length) {
     selectSkill(state.skills[0].name);
