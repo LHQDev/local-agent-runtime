@@ -23,6 +23,7 @@ SKILL_MODULES = {
     "local_file_search": "skills.local_file_search",
     "table_analyzer": "skills.table_analyzer",
     "format_converter": "skills.format_converter",
+    "document_reader": "skills.document_reader",
     "read_then_convert": "skills.read_then_convert",
     "python_sandbox": "skills.python_sandbox",
     "python_unit_test_sandbox": "skills.python_unit_test_sandbox",

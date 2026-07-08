@@ -28,7 +28,7 @@ memory:
     min_topic_overlap: 2
   compression:
     enabled: true
-    method: auto
+    method: llm
     max_doc_chars: 1600
     max_answer_chars: 600
     max_messages: 8
@@ -39,4 +39,4 @@ memory:
       model_config: ../configs/model.yaml
       max_input_chars: 6000
       max_new_tokens: 1024
-      fallback_to_rule: true
+      fallback_to_rule: false

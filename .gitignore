@@ -7,3 +7,5 @@ models/*
 !models/.gitkeep
 *.log
 outputs/
+
+**/.DS_Store

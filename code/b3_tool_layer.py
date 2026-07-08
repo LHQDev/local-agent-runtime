@@ -229,6 +229,8 @@ def get_tools_schema(
         raise ValueError("schema_source must be config, inferred, or merged")
     _, config = _load_tools_config(tools_config)
     selected, tool_names = _resolve_toolset(config, toolset)
+    print("selected : ", selected)
+    print("tool_names : ", tool_names)
     schema = []
     audits = []
     for name in tool_names:
@@ -843,6 +845,9 @@ def main(argv: list[str] | None = None) -> int:
             if not args.toolset:
                 _, config = _load_tools_config(config_path)
                 args.toolset = config.get("default_toolset")
+                # print(config, args.toolset)
+                # print("config:", config)
+                # print("toolset:", args.toolset)
             get_tools_schema(str(config_path), args.toolset, str(outdir), args.schema_source)
             print(outdir / "tools_schema.json")
         elif args.execute:

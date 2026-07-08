@@ -16,6 +16,7 @@ toolsets:
     - local_file_search
     - table_analyzer
     - format_converter
+    - document_reader
     - read_then_convert
     - python_sandbox
     - python_unit_test_sandbox
@@ -99,6 +100,27 @@ tools:
     returns:
       formatted_text: {type: string, description: Converted text.}
       generated_file_path: {type: string, description: Path of the generated output file.}
+
+  document_reader:
+    module: skills.document_reader
+    function: document_reader
+    description: Read text from a local PDF, DOCX, or PPTX document under the configured data root.
+    parameters:
+      path:
+        type: string
+        description: PDF, DOCX, or PPTX path relative to the configured data root.
+      max_chars:
+        type: integer
+        description: Maximum number of extracted characters to return.
+    required: [path]
+    returns:
+      content: {type: string, description: Extracted document text.}
+      num_chars: {type: integer, description: Returned character count.}
+      source: {type: string, description: Normalized path relative to data root.}
+      file_type: {type: string, description: Document file type, such as pdf, docx, or pptx.}
+      truncated: {type: boolean, description: Whether extracted text was truncated.}
+      metadata: {type: object, description: Basic document metadata such as page, paragraph, or slide count.}
+      warnings: {type: array, description: Non-fatal extraction warnings.}
 
   read_then_convert:
     module: skills.read_then_convert

@@ -60,6 +60,17 @@ button:disabled {
   transform: none;
 }
 
+button.danger {
+  color: var(--danger);
+  border-color: rgba(180, 35, 24, 0.32);
+  background: #fff7f5;
+}
+
+button.danger:hover {
+  border-color: rgba(180, 35, 24, 0.68);
+  background: #fff1ee;
+}
+
 .app-shell {
   width: min(1480px, calc(100vw - 32px));
   margin: 0 auto;
@@ -356,6 +367,7 @@ h3 {
 
 .result-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 

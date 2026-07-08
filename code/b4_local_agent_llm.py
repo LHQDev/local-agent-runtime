@@ -44,6 +44,7 @@ from b4.generation import (
     _mock_tool_calls_for_request,
     _model_cache_key,
     _parse_json_with_backtick_tail,
+    _parse_fenced_json_block,
     _parse_model_output,
     _parse_native_tool_call_blocks,
     _parse_plan_output,

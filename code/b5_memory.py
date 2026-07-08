@@ -80,6 +80,7 @@ def _matched_keywords(texts: list[str], keywords: list[str]) -> list[str]:
 
 
 def _default_min_keyword_hits(keywords: list[str]) -> int:
+    '''根据关键词数量，给出默认的最小命中关键词数'''
     if len(keywords) <= 1:
         return 1
     if len(keywords) <= 3:
@@ -97,13 +98,16 @@ def _keyword_document_frequency(candidates: list[dict], keywords: list[str]) -> 
 
 
 def _dynamic_keyword_groups(candidates: list[dict], keywords: list[str], ratio_threshold: float = GENERIC_KEYWORD_DF_RATIO) -> tuple[list[str], list[str], dict[str, int]]:
+    '''根据关键词在候选 memory 中出现的频率，把关键词分成“泛关键词”和“具体关键词”'''
     if not keywords or not candidates:
         return [], keywords, {keyword: 0 for keyword in keywords}
+    # 统计每个关键词在文档中出现的数量
     document_frequency = _keyword_document_frequency(candidates, keywords)
     total = len(candidates)
     generic_keywords = []
     specific_keywords = []
     for keyword in keywords:
+        # 计算每个关键词的出现比例
         ratio = document_frequency.get(keyword, 0) / total
         if total > 1 and ratio >= ratio_threshold:
             generic_keywords.append(keyword)
@@ -214,17 +218,20 @@ def _memory_search_documents(config_path: str | Path, use_global_memory: bool) -
 
 
 def search_memory_vector_topk(
-    config_path: str,
+    config_path: str, # memory.yaml
     query: str,
     top_k: int,
     use_global_memory: bool,
 ) -> dict:
+    # 校验query topk
     if not query:
         raise ValueError("vector retrieval requires --query")
     if not isinstance(top_k, int) or isinstance(top_k, bool) or top_k <= 0:
         raise ValueError("top_k must be a positive integer")
+    # 向量编码配置 & 列出全部memory
     vector_config = _vector_retrieval_config(config_path)
     documents, errors = _memory_search_documents(config_path, use_global_memory)
+    # 未检索到memory文件，返回空与配置信息
     if not documents:
         return {
             "retrieval_mode": "vector",
@@ -238,13 +245,14 @@ def search_memory_vector_topk(
             "retrieval_results": [],
             "retrieval_errors": errors,
         }
+    # 配置huggingface 镜像
     if vector_config["hf_endpoint"]:
         os.environ.setdefault("HF_ENDPOINT", vector_config["hf_endpoint"])
     try:
         import numpy as np
     except ImportError as exc:
         raise RuntimeError("vector retrieval requires numpy in the active environment") from exc
-
+    # 取出memory文档
     embedding_texts = [item["embedding_text"] for item in documents]
     if vector_config["backend"] == "sentence_transformers":
         try:
@@ -327,8 +335,8 @@ def search_memory_topk(
     query: str,
     top_k: int,
     use_global_memory: bool,
-    min_score: int = 1,
-    min_keyword_hits: int | None = None,
+    min_score: int = 1, # 最低分数
+    min_keyword_hits: int | None = None, # 最少命中几个关键词
 ) -> dict:
     if not query:
         raise ValueError("keyword retrieval requires --query")
@@ -336,6 +344,7 @@ def search_memory_topk(
         raise ValueError("top_k must be a positive integer")
     if not isinstance(min_score, int) or isinstance(min_score, bool) or min_score < 0:
         raise ValueError("min_score must be a non-negative integer")
+    # 读取 memory 路径配置、索引文件，并从 query 里提取关键词
     paths = _memory_paths(config_path)
     index = _read_index(paths["index"])
     keywords = extract_keywords(query)
@@ -352,7 +361,7 @@ def search_memory_topk(
             errors.append({"memory_id": memory_id, "type": "InvalidMetadata", "message": "memory path is missing"})
             continue
         try:
-            document_path = _resolve_memory_document(paths["root"], relative_path)
+            document_path = _resolve_memory_document(paths["root"], relative_path) # md文件从相对路径转为绝对路径
         except ValueError:
             errors.append({"memory_id": memory_id, "type": "InvalidPath", "message": "memory path escapes root"})
             continue
@@ -377,23 +386,30 @@ def search_memory_topk(
                 "title_hits": title_hits,
                 "summary_hits": summary_hits,
                 "content_hits": content_hits,
-                "matched_keywords": _matched_keywords([title, summary, content], keywords),
+                "matched_keywords": _matched_keywords([title, summary, content], keywords), # 记录命中哪些关键词
             }
         )
-
+    # 泛词 特异词 每个关键词出现的文档数
     generic_keywords, specific_keywords, keyword_document_frequency = _dynamic_keyword_groups(candidates, keywords)
+    # 只保留命中了的特异词
     active_specific_keywords = [keyword for keyword in specific_keywords if keyword_document_frequency.get(keyword, 0) > 0]
+    # 没有任何特异词命中文档
     generic_fallback = bool(keywords and not active_specific_keywords)
     filter_keywords = keywords if generic_fallback else active_specific_keywords
+
+    # 自动设置最小命中数：
     if min_keyword_hits is None:
         min_keyword_hits = _default_min_keyword_hits(filter_keywords)
+    # 
     if not isinstance(min_keyword_hits, int) or isinstance(min_keyword_hits, bool) or min_keyword_hits < 0:
         raise ValueError("min_keyword_hits must be a non-negative integer")
+    # 当不区分泛词和特异词时少返回、严筛选
     effective_top_k = min(top_k, GENERIC_FALLBACK_TOP_K) if generic_fallback else top_k
     effective_min_score = max(min_score, GENERIC_FALLBACK_MIN_SCORE) if generic_fallback else min_score
 
     results = []
     for candidate in candidates:
+        # 当前文档命中的过滤后的关键词
         matched_filter_keywords = _matched_keywords(
             [candidate["title"], candidate["summary"], candidate["content"]],
             filter_keywords,
@@ -416,6 +432,7 @@ def search_memory_topk(
                 "matched_filter_keyword_count": len(matched_filter_keywords),
             }
         )
+    #   排序：分数高的排前面；分数一样时按 memory_id 排序，保证稳定。
     results.sort(key=lambda item: (-item["score"], item["memory_id"]))
     return {
         "retrieval_mode": "keyword",
@@ -440,6 +457,7 @@ def search_memory_topk(
 def _memory_paths(config_path: str | Path) -> dict[str, Path | int]:
     path = Path(config_path).resolve()
     config = read_yaml(path)
+    # memory.yaml是字典 其中的 memory.yaml 也是字典
     if not isinstance(config, dict) or not isinstance(config.get("memory"), dict):
         raise ValueError("memory.yaml must define a memory object")
     memory = config["memory"]
@@ -447,7 +465,7 @@ def _memory_paths(config_path: str | Path) -> dict[str, Path | int]:
     missing = [name for name in required if name not in memory]
     if missing:
         raise ValueError(f"memory.yaml missing: {', '.join(missing)}")
-    root = resolve_from_file(memory["root_dir"], path)
+    root = resolve_from_file(memory["root_dir"], path) # 将配置文件所在位置用绝对位置进行解析
     max_chars = memory["max_memory_chars"]
     if not isinstance(max_chars, int) or isinstance(max_chars, bool) or max_chars <= 0:
         raise ValueError("max_memory_chars must be a positive integer")
@@ -481,16 +499,19 @@ def load_memory(
         raise ValueError("selected_memory_ids must be a list of strings")
     paths = _memory_paths(config_path)
     index = _read_index(paths["index"])
+    # 准备最终要加载的 memory id 列表
     ordered_ids = []
     if use_global_memory:
         ordered_ids.extend(sorted(key for key, item in index.items() if item.get("memory_type") == "global"))
     ordered_ids.extend(selected_memory_ids)
+    # 去重并保持顺序
     ordered_ids = list(dict.fromkeys(ordered_ids))
 
-    docs = []
-    errors = []
-    remaining = int(paths["max_chars"])
+    docs = [] # 成功加载的 memory 文档
+    errors = [] # 加载失败的错误
+    remaining = int(paths["max_chars"]) # 还能加载多少字符
     any_truncated = False
+
     for memory_id in ordered_ids:
         metadata = index.get(memory_id)
         if not isinstance(metadata, dict):
@@ -527,6 +548,7 @@ def load_memory(
                 }
             )
             remaining -= len(included)
+    # 3 种加载状态
     if errors and docs:
         status = "partial"
     elif errors:
@@ -542,6 +564,7 @@ def load_memory(
         "truncated": any_truncated,
         "errors": errors,
     }
+    # 传入了检索结果，比如 keyword/vector 检索返回值，就合并进最终结果
     if retrieval:
         result.update(retrieval)
     if outdir:
@@ -561,6 +584,7 @@ def load_memory(
 
 
 def _compression_config(config_path: str | Path) -> dict:
+    '''读取 memory.yaml 里的压缩配置'''
     path = Path(config_path).resolve()
     config = read_yaml(path)
     memory = config.get("memory", {}) if isinstance(config, dict) else {}
@@ -569,9 +593,9 @@ def _compression_config(config_path: str | Path) -> dict:
         raw = {}
     if not isinstance(raw, dict):
         raise ValueError("memory.compression must be an object")
-    method = raw.get("method", "auto")
-    if method not in {"none", "rule", "llm", "auto"}:
-        raise ValueError("compression.method must be none, rule, llm, or auto")
+    method = raw.get("method", "llm")
+    if method not in {"none", "llm"}:
+        raise ValueError("compression.method only supports none or llm; rule/auto compression is disabled")
     max_doc_chars = raw.get("max_doc_chars", 1600)
     max_answer_chars = raw.get("max_answer_chars", 600)
     max_message_chars = raw.get("max_message_chars", 260)
@@ -609,11 +633,12 @@ def _compression_config(config_path: str | Path) -> dict:
             "model_config": model_config,
             "max_input_chars": int(llm_raw.get("max_input_chars", 6000)),
             "max_new_tokens": int(llm_raw.get("max_new_tokens", 512)),
-            "fallback_to_rule": bool(llm_raw.get("fallback_to_rule", True)),
         },
     }
 
 
+# Rule/truncation compression is disabled; local Qwen LLM compression is the only active compressor.
+"""
 def _truncate_text(text: str, max_chars: int) -> tuple[str, bool]:
     if len(text) <= max_chars:
         return text, False
@@ -711,8 +736,11 @@ def _summarize_trace_rule(trace: dict, max_chars: int) -> tuple[dict, bool]:
     return compact, True
 
 
+"""
+
 def _extract_json_object(raw_text: str) -> dict:
     text = raw_text.strip()
+    # 删除开头和结尾的反引号以及json标识
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\s*", "", text)
         text = re.sub(r"\s*```$", "", text)
@@ -727,6 +755,7 @@ def _extract_json_object(raw_text: str) -> dict:
 
 
 def _extract_llm_summary_fields(raw_text: str) -> dict | None:
+    '''正则尽量提取answer_summary、key_facts、message_summary、trace_summary 和 open_issues，补齐缺失字段，并标记这是修复后的部分恢复结果'''
     answer_match = re.search(r'"answer_summary"\s*:\s*"((?:[^"\\]|\\.)*)', raw_text, re.S)
     if not answer_match:
         return None
@@ -766,17 +795,22 @@ def _summarize_with_llm(model_config: str, answer: str, messages: list[dict], tr
         from b4_local_agent_llm import _dtype_value, _load_model_bundle, _load_model_config
     except ImportError as exc:
         raise RuntimeError("LLM compression requires transformers, torch, and b4_local_agent_llm") from exc
+    # 取模型配置文件
     config_path, config = _load_model_config(model_config)
     model_config_data = config.get("model", {})
+    # 配置压缩后最大长度
     generation_config = dict(config.get("generation", {}))
     generation_config["max_new_tokens"] = max_new_tokens
+    # 取模型和tokenizer路径
     model_setting = model_config_data.get("model_name_or_path")
     tokenizer_setting = model_config_data.get("tokenizer_name_or_path", model_setting)
     if not isinstance(model_setting, str) or not isinstance(tokenizer_setting, str):
         raise ValueError("model_name_or_path and tokenizer_name_or_path are required")
+    # 解析为绝对路径
     model_path = resolve_from_file(model_setting, config_path)
     tokenizer_path = resolve_from_file(tokenizer_setting, config_path)
     dtype = _dtype_value(torch, str(model_config_data.get("torch_dtype", "auto")))
+    # 加载模型和tokenizer
     tokenizer, model = _load_model_bundle(
         AutoModelForCausalLM,
         AutoTokenizer,
@@ -788,13 +822,19 @@ def _summarize_with_llm(model_config: str, answer: str, messages: list[dict], tr
         model_config_data.get("device_map", "auto"),
         model_config_data.get("max_memory"),
     )
+    # final_answer messages trace 作为模型输入
     source = {
         "final_answer": answer,
         "messages": messages,
         "trace": trace,
     }
     source_text = json.dumps(source, ensure_ascii=False, indent=2)
-    source_text, source_truncated = _truncate_text(source_text, max_input_chars)
+    if len(source_text) > max_input_chars:
+        raise ValueError(
+            f"LLM compression input is {len(source_text)} chars, exceeding "
+            f"compression.llm.max_input_chars={max_input_chars}; increase the limit or use a larger-context local Qwen model"
+        )
+    source_truncated = False
     prompt_messages = [
         {
             "role": "system",
@@ -810,17 +850,21 @@ def _summarize_with_llm(model_config: str, answer: str, messages: list[dict], tr
             "content": "请压缩以下 Agent 运行记录：\n" + source_text,
         },
     ]
+    # 聊天消息转换成模型输入 token
+    # 调用 tokenizer 的 apply_chat_template()。把 OpenAI 风格的 messages 列表，按 tokenizer 自带的 chat template 拼好
     inputs = tokenizer.apply_chat_template(
-        prompt_messages,
-        tokenize=True,
-        add_generation_prompt=True,
-        return_tensors="pt",
-        return_dict=True,
-        enable_thinking=False,
+        prompt_messages, # 聊天消息列表
+        tokenize=True,  # 直接 tokenize
+        add_generation_prompt=True, # prompt 末尾加上“该助手开始回答”的提示
+        return_tensors="pt",  # 返回 PyTorch tensor
+        return_dict=True, 
+        enable_thinking=False, # 不要让模型生成额外的思考过程
     )
-    device = next(model.parameters()).device
+    # 输入放到模型设备上
+    device = next(model.parameters()).device # 取第一个参数
     inputs = inputs.to(device)
-    input_length = inputs["input_ids"].shape[-1]
+    # 记录 prompt 的 token 长度。后面解码时只取模型新生成的部分
+    input_length = inputs["input_ids"].shape[-1] 
     with torch.no_grad():
         generated = model.generate(
             **inputs,
@@ -830,40 +874,25 @@ def _summarize_with_llm(model_config: str, answer: str, messages: list[dict], tr
     raw_text = tokenizer.decode(generated[0][input_length:], skip_special_tokens=True)
     parse_error = None
     try:
+        # 清理首尾内容，保存成dict
         summary = _extract_json_object(raw_text)
         required = ["answer_summary", "key_facts", "message_summary", "trace_summary", "open_issues"]
         missing = [name for name in required if name not in summary]
         if missing:
             raise ValueError("LLM summary missing fields: " + ", ".join(missing))
-        summary["format_repaired"] = False
+        summary["format_repaired"] = False # 没有产生错误
     except Exception as exc:
         parse_error = {"type": type(exc).__name__, "message": str(exc)}
         cleaned = raw_text.strip()
         if not cleaned:
             raise
+        # 从非标准文本里恢复字段
         recovered = _extract_llm_summary_fields(cleaned)
         if recovered is not None:
             summary = recovered
             summary["parse_error"] = parse_error
         else:
-            answer_summary, _ = _truncate_text(cleaned, 900)
-            summary = {
-                "answer_summary": answer_summary,
-                "key_facts": ["LLM 已生成自由文本摘要", "模型输出不是严格 JSON，系统已自动转为结构化 memory 摘要"],
-                "message_summary": "LLM 摘要未提供独立 message_summary；已保留自由文本摘要作为核心回答摘要。",
-                "trace_summary": json.dumps(
-                    {
-                        "conversation_id": trace.get("conversation_id"),
-                        "status": trace.get("status"),
-                        "tool_rounds_used": trace.get("tool_rounds_used"),
-                        "llm_call_count": trace.get("llm_call_count"),
-                    },
-                    ensure_ascii=False,
-                ),
-                "open_issues": ["LLM 摘要格式不是严格 JSON，已进行格式修复"],
-                "format_repaired": True,
-                "parse_error": parse_error,
-            }
+            raise ValueError("LLM summary output is not valid recoverable JSON") from exc
     if outdir:
         output_dir = Path(outdir)
         write_json(
@@ -875,11 +904,13 @@ def _summarize_with_llm(model_config: str, answer: str, messages: list[dict], tr
             },
             output_dir / "memory_llm_summary.json",
         )
-    summary["source_truncated"] = source_truncated
+    summary["source_truncated"] = source_truncated # 传给 LLM 或用于摘要的原始内容是被截断过
     return summary
 
 
 
+# Post-LLM truncation is disabled; oversized Qwen summaries now fail explicitly.
+"""
 def _enforce_summary_budget(summary_payload: dict, max_doc_chars: int) -> dict:
     compact = dict(summary_payload)
     answer_limit = max(240, min(500, max_doc_chars // 3))
@@ -894,9 +925,14 @@ def _enforce_summary_budget(summary_payload: dict, max_doc_chars: int) -> dict:
     compact["open_issues"] = [str(item)[:160] for item in open_issues[:3]]
     return compact
 
+"""
+
 def _build_compressed_memory_markdown(title: str, memory_id: str, conversation_id: str, now: str, summary_payload: dict, report: dict) -> str:
+    ''' Qwen 生成的摘要写成 markdown'''
+    # 取关键事实和遗留问题。
     key_facts = summary_payload.get("key_facts") or []
     open_issues = summary_payload.get("open_issues") or []
+
     key_facts_text = "\n".join(f"- {item}" for item in key_facts) if key_facts else "- 无"
     open_issues_text = "\n".join(f"- {item}" for item in open_issues) if open_issues else "- 无"
     return (
@@ -922,8 +958,10 @@ def _build_compressed_memory_markdown(title: str, memory_id: str, conversation_i
 
 
 def _compress_memory_document(config_path: str, title: str, memory_id: str, conversation_id: str, now: str, answer: str, messages: list[dict], trace: dict, raw_markdown: str, outdir: str | None, model_config_path: str | None = None) -> tuple[str, dict]:
+    # 读取配置，并计算原始 memory markdown 长度
     cfg = _compression_config(config_path)
     original_chars = len(raw_markdown)
+    # 初始化压缩报告
     base_report = {
         "enabled": cfg["enabled"],
         "method": "none",
@@ -933,75 +971,57 @@ def _compress_memory_document(config_path: str, title: str, memory_id: str, conv
         "reason": "within_limit",
         "llm_error": None,
     }
+    # 没启用压缩 / method 是 none / 原文没超过 max_doc_chars
     if not cfg["enabled"] or cfg["method"] == "none" or original_chars <= cfg["max_doc_chars"]:
         return raw_markdown, base_report
-
+    # 读取 LLM 配置
     llm_cfg = dict(cfg["llm"])
     if model_config_path:
         llm_cfg["model_config"] = model_config_path
-    summary_payload = None
-    llm_error = None
-    method_used = "rule"
-    if cfg["method"] in {"llm", "auto"} and llm_cfg.get("enabled") and llm_cfg.get("model_config"):
-        try:
-            summary_payload = _summarize_with_llm(
-                llm_cfg["model_config"],
-                answer,
-                messages,
-                trace,
-                outdir,
-                llm_cfg["max_input_chars"],
-                llm_cfg["max_new_tokens"],
-            )
-            method_used = "llm"
-        except Exception as exc:
-            llm_error = {"type": type(exc).__name__, "message": str(exc)}
-            if cfg["method"] == "llm" and not llm_cfg.get("fallback_to_rule", True):
-                raise
-    if summary_payload is None:
-        answer_summary, answer_compressed = _summarize_answer_rule(answer, cfg["max_answer_chars"])
-        compact_messages, messages_compressed = _summarize_messages_rule(messages, cfg["max_messages"], cfg["max_message_chars"])
-        compact_trace, trace_compressed = _summarize_trace_rule(trace, cfg["max_trace_chars"])
-        summary_payload = {
-            "answer_summary": answer_summary,
-            "key_facts": [
-                f"本轮对话状态：{trace.get('status', 'unknown')}",
-                f"LLM 调用次数：{trace.get('llm_call_count', 'unknown')}",
-                f"工具轮次：{trace.get('tool_rounds_used', 'unknown')}",
-            ],
-            "message_summary": json.dumps(compact_messages, ensure_ascii=False, indent=2),
-            "trace_summary": json.dumps(compact_trace, ensure_ascii=False, indent=2),
-            "open_issues": [] if not trace.get("error") else [json.dumps(trace.get("error"), ensure_ascii=False)],
-            "rule_flags": {
-                "answer_compressed": answer_compressed,
-                "messages_compressed": messages_compressed,
-                "trace_compressed": trace_compressed,
-            },
-        }
-        method_used = "rule"
-
+    if not llm_cfg.get("enabled"):
+        raise ValueError("LLM-only compression requires memory.compression.llm.enabled=true")
+    if not llm_cfg.get("model_config"):
+        raise ValueError("LLM-only compression requires memory.compression.llm.model_config")
+    try:
+        summary_payload = _summarize_with_llm(
+            llm_cfg["model_config"],
+            answer,
+            messages,
+            trace,
+            outdir,
+            llm_cfg["max_input_chars"],
+            llm_cfg["max_new_tokens"],
+        )
+    except Exception as exc:
+        raise RuntimeError("local Qwen memory compression failed; rule/truncation fallback is disabled") from exc
+    # 更新压缩报告，说明这次确实用了 LLM 压缩
     report = dict(base_report)
     report.update(
         {
-            "method": method_used,
+            "method": "llm",
             "compressed": True,
             "reason": "exceeds_max_doc_chars",
             "max_doc_chars": cfg["max_doc_chars"],
-            "llm_error": llm_error,
+            "llm_error": None,
         }
     )
+    #  把 Qwen 生成的结构化摘要拼成 markdown
     markdown = _build_compressed_memory_markdown(title, memory_id, conversation_id, now, summary_payload, report)
+    report["budget_enforced"] = False
     if len(markdown) > cfg["max_doc_chars"]:
-        summary_payload = _enforce_summary_budget(summary_payload, cfg["max_doc_chars"])
-        report["budget_enforced"] = True
-        markdown = _build_compressed_memory_markdown(title, memory_id, conversation_id, now, summary_payload, report)
-    else:
-        report["budget_enforced"] = False
+        raise ValueError(
+            f"local Qwen summary produced {len(markdown)} chars, exceeding "
+            f"compression.max_doc_chars={cfg['max_doc_chars']}; increase max_doc_chars or tighten the LLM prompt"
+        )
     report["saved_chars"] = len(markdown)
-    markdown = _build_compressed_memory_markdown(title, memory_id, conversation_id, now, summary_payload, report)
+    # markdown = _build_compressed_memory_markdown(title, memory_id, conversation_id, now, summary_payload, report)
     return markdown, report
 
 
+# The automatic memory-update/merge extension is intentionally disabled for now.
+# Kept as commented source so the remaining active extensions are only:
+# keyword retrieval, vector retrieval, and memory compression.
+"""
 def _update_config(config_path: str | Path) -> dict:
     path = Path(config_path).resolve()
     config = read_yaml(path)
@@ -1419,7 +1439,10 @@ def _maybe_update_existing_memory(config_path: str, save_type: str, conversation
     return result
 
 
+"""
+
 def _safe_conversation_id(conversation_id: str) -> str:
+    '''避免路径穿越'''
     if not isinstance(conversation_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", conversation_id):
         raise ValueError("conversation_id may only contain letters, numbers, dot, underscore, and hyphen")
     return conversation_id
@@ -1438,7 +1461,7 @@ def save_memory(
     conversation_id = _safe_conversation_id(conversation_id)
     if save_type not in {"conversation", "global"}:
         raise ValueError("save_type must be conversation or global")
-    paths = _memory_paths(config_path)
+    paths = _memory_paths(config_path) # 解析 memory 根目录、global 目录、conversation 目录、索引路径等
     messages = read_json(messages_path)
     trace = read_json(trace_path)
     answer = read_text(answer_path).strip()
@@ -1477,20 +1500,10 @@ def save_memory(
         outdir,
         model_config_path,
     )
-    update_result = _maybe_update_existing_memory(
-        config_path,
-        save_type,
-        conversation_id,
-        memory_id,
-        title,
-        summary,
-        markdown,
-        answer,
-        messages,
-        trace,
-        now,
-        outdir,
-    )
+    # Automatic memory update/merge is disabled; only keyword retrieval,
+    # vector retrieval, and compression remain active.
+    update_result = None
+    """
     if update_result is not None:
         update_result["source_paths"] = {
             "messages": str(messages_path),
@@ -1504,6 +1517,7 @@ def save_memory(
             write_json(update_result, output_dir / "saved_memory.json")
             write_json(update_result, output_dir / "memory_update_report.json")
         return update_result
+    """
 
     write_text(markdown, target_path)
     index = _read_index(paths["index"])
@@ -1549,7 +1563,7 @@ def save_memory(
         )
     return result
 
-
+# use_global_memory 不同数值解析
 def parse_bool(value: str) -> bool:
     lowered = value.lower()
     if lowered in {"true", "1", "yes"}:
@@ -1579,57 +1593,58 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        # 转为绝对路径
         config_path = resolve_cli_path(args.config)
         outdir = resolve_cli_path(args.outdir)
         if args.save_type or args.save_input_path:
             if not args.save_type or not args.save_input_path:
                 raise ValueError("--save_type and --save_input_path must be provided together")
             input_path = resolve_cli_path(args.save_input_path)
-            payload = read_json(input_path)
+            payload = read_json(input_path) # 解析输入json文件
             if payload.get("save_type") != args.save_type:
                 raise ValueError("CLI save_type must match memory_save_input.json")
-            base = input_path.parent
-            result = save_memory(
-                str(config_path),
-                payload["conversation_id"],
-                args.save_type,
-                str((base / payload["messages_path"]).resolve()),
-                str((base / payload["trace_path"]).resolve()),
-                str((base / payload["answer_path"]).resolve()),
-                str(outdir),
-                str(resolve_cli_path(args.model_config)) if args.model_config else None,
+            base = input_path.parent # messages_path、trace_path、answer_path 都会相对这个目录解析
+            result = save_memory( 
+                str(config_path), # memory.yaml
+                payload["conversation_id"], # 会话id
+                args.save_type, # conv/global
+                str((base / payload["messages_path"]).resolve()), # 对话内容
+                str((base / payload["trace_path"]).resolve()), # 调用记录
+                str((base / payload["answer_path"]).resolve()), # 最终答案
+                str(outdir), # 输出目录
+                str(resolve_cli_path(args.model_config)) if args.model_config else None, # 压缩模型参数
             )
             print(outdir / "saved_memory.json")
         else:
-            if args.select_memory_ids is None and args.use_global_memory is None and not args.retrieval_mode:
+            if args.select_memory_ids is None and args.use_global_memory is None and not args.retrieval_mode: # 至少选择一种加载模式
                 raise ValueError("select mode requires --select_memory_ids, --use_global_memory, or --retrieval_mode")
             retrieval = None
             selected_memory_ids = args.select_memory_ids or []
             load_global_memory = bool(args.use_global_memory)
             if args.retrieval_mode == "keyword":
-                retrieval = search_memory_topk(
-                    str(config_path),
+                retrieval = search_memory_topk( 
+                    str(config_path), # memory.yaml
                     args.query or "",
-                    args.top_k,
+                    args.top_k, 
                     bool(args.use_global_memory),
-                    args.min_score,
-                    args.min_keyword_hits,
+                    args.min_score, # 最低分
+                    args.min_keyword_hits, # 最少命中次数
                 )
                 retrieved_ids = [item["memory_id"] for item in retrieval["retrieval_results"]]
-                selected_memory_ids = list(dict.fromkeys(retrieved_ids + selected_memory_ids))
+                selected_memory_ids = list(dict.fromkeys(retrieved_ids + selected_memory_ids)) # 保持顺序去重
                 load_global_memory = False
-            elif args.retrieval_mode == "vector":
+            elif args.retrieval_mode == "vector": 
                 retrieval = search_memory_vector_topk(str(config_path), args.query or "", args.top_k, bool(args.use_global_memory))
                 retrieved_ids = [item["memory_id"] for item in retrieval["retrieval_results"]]
-                selected_memory_ids = list(dict.fromkeys(retrieved_ids + selected_memory_ids))
+                selected_memory_ids = list(dict.fromkeys(retrieved_ids + selected_memory_ids)) # 保持顺序去重
                 load_global_memory = False
-            result = load_memory(
-                str(config_path),
-                selected_memory_ids,
+            result = load_memory( # !!!
+                str(config_path), # memory.yaml
+                selected_memory_ids, # id
                 load_global_memory,
                 args.query,
                 str(outdir),
-                retrieval,
+                retrieval, # 传入检索结果，selected_memory.json 里看到检索细节
             )
             print(outdir / "selected_memory.json")
         return 0
@@ -1639,4 +1654,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main()) # 返回值作为退出码

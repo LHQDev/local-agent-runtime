@@ -65,6 +65,14 @@ SKILL_META = [
         "error": "tool_input_format_converter_error.json",
     },
     {
+        "name": "document_reader",
+        "label": "Document Reader",
+        "category": "扩展",
+        "description": "读取 data 目录下的 PDF/DOCX/PPTX 文档文本。",
+        "normal": "tool_input_document_reader.json",
+        "error": "tool_input_document_reader_error.json",
+    },
+    {
         "name": "read_then_convert",
         "label": "Read + Convert",
         "category": "扩展",
@@ -135,6 +143,18 @@ def _read_history(limit: int = 20) -> list[dict]:
             except json.JSONDecodeError:
                 continue
     return records[-limit:]
+
+
+def _clear_history() -> dict:
+    log_path = OUTPUT_DIR / "skill_run_log.jsonl"
+    cleared_records = len(_read_history(limit=1_000_000))
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    log_path.write_text("", encoding="utf-8")
+    return {
+        "cleared_records": cleared_records,
+        "log_path": _public_path(log_path),
+        "records": [],
+    }
 
 
 def _public_path(path: Path) -> str:
@@ -215,6 +235,12 @@ class B2WebUIHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
+        if parsed.path == "/api/clear_history":
+            try:
+                self._send_json(_clear_history())
+            except Exception as exc:
+                self._send_error_json(HTTPStatus.BAD_REQUEST, str(exc), type(exc).__name__)
+            return
         if parsed.path != "/api/run":
             self._send_error_json(HTTPStatus.NOT_FOUND, f"unknown API path: {parsed.path}")
             return

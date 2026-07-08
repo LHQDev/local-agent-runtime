@@ -354,6 +354,22 @@ def _parse_json_with_backtick_tail(raw_text: str, original_error: json.JSONDecod
     raise original_error
 
 
+def _parse_fenced_json_block(raw_text: str, original_error: json.JSONDecodeError) -> dict:
+    """兼容模型把合法 AIMessage JSON 包在 ```json 代码块里的情况。"""
+    fence_pattern = re.compile(r"```(?:json|JSON)?\s*(.*?)\s*```", re.DOTALL)
+    for block in fence_pattern.findall(raw_text.strip()):
+        candidate_text = block.strip()
+        if not candidate_text:
+            continue
+        try:
+            candidate = json.loads(candidate_text)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(candidate, dict):
+            return candidate
+    raise original_error
+
+
 def _parse_native_tool_call_blocks(raw_text: str, original_error: json.JSONDecodeError) -> dict:
     """兼容部分模型输出的 <tool_call>...</tool_call> 风格工具调用。"""
     tool_calls = []
@@ -413,12 +429,15 @@ def _parse_model_output(raw_text: str) -> tuple[dict, dict]:
         candidate = json.loads(raw_text.strip())
     except json.JSONDecodeError as exc:
         try:
-            candidate = _parse_json_with_backtick_tail(raw_text, exc)
+            candidate = _parse_fenced_json_block(raw_text, exc)
         except json.JSONDecodeError:
             try:
-                candidate = _parse_tool_calls_fragment(raw_text, exc)
+                candidate = _parse_json_with_backtick_tail(raw_text, exc)
             except json.JSONDecodeError:
-                candidate = _parse_native_tool_call_blocks(raw_text, exc)
+                try:
+                    candidate = _parse_tool_calls_fragment(raw_text, exc)
+                except json.JSONDecodeError:
+                    candidate = _parse_native_tool_call_blocks(raw_text, exc)
     return _candidate_to_message(candidate)
 
 
