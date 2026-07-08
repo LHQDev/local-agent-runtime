@@ -12,6 +12,15 @@ from common.path_utils import resolve_cli_path, resolve_from_file
 from common.schemas import validate_ai_message
 
 
+# 验收讲解主线：
+# 1. run_agent 是 B1 入口，负责读取 runtime_input、配置、prompt、tools、memory。
+# 2. B1 不直接实现工具、不直接写长期记忆、不直接造 AIMessage；
+#    它通过 B3 获取/执行工具，通过 B4 生成 AIMessage，通过 B5 加载/保存记忆。
+# 3. _run_single_turn 是单轮 Agent Loop；_run_conversation_loop 在其外层追加多轮、
+#    checkpoint/resume、prompt 切换、历史压缩等进阶能力。
+# 4. 所有验收证据最终落到 messages.json、trace.json、tool_messages.json、
+#    checkpoint.json、final_answer.md。
+
 # B1 主运行时：串起 B5 记忆、B3 工具、B4 AIMessage，并负责产物落盘。
 def _validate_runtime_input(payload: dict) -> dict:
     if not isinstance(payload, dict):
@@ -190,6 +199,7 @@ def _remove_checkpoint(output_dir: Path) -> None:
 def generate_ai_message(*args, **kwargs) -> dict:
     """Lazy B4 proxy retained as the integrated-mode injection point."""
     # B1 不直接造 AIMessage，统一交给 B4。
+    # batch 模式会在 b1_batch.py 中给这个代理加锁，避免本地模型多线程并发不安全。
     from b4_local_agent_llm import generate_ai_message as b4_generate_ai_message
 
     return b4_generate_ai_message(*args, **kwargs)
@@ -261,6 +271,8 @@ def _run_single_turn(
     final_answer, status, terminal_error, all_tool_messages.
     """
     # 单轮核心闭环：User -> B4 AIMessage -> 可选 B3 ToolMessage -> B4 继续。
+    # 验收时重点看 trace.turns：每个 turn 记录一次 B4 输出、工具调用结果和耗时。
+    # 如果 AIMessage 没有 tool_calls，本轮结束；如果有 tool_calls，B1 调 B3 后再回到 B4。
     step_state = resume_step if isinstance(resume_step, dict) and resume_step.get("turn_index") == turn_index else None
     if not step_state:
         messages.append({"role": "user", "content": user_input})
@@ -499,6 +511,8 @@ def _run_conversation_loop(
 
     Returns the full result dict (same shape as run_agent return).
     """
+    # 验收讲解：这里是多轮总调度，不是每轮重新开始。
+    # conversation_messages 会被持续传下去，B1 在同一上下文中追加用户轮次。
     # 多轮入口：预置 turns、CLI 交互、Web 注入的多轮请求都走这里。
     started = perf_counter()
     conversation_messages = list(messages)  # copy, keep SystemMessage
@@ -512,6 +526,9 @@ def _run_conversation_loop(
     llm_calls_total = 0
     trace_compress_events: list[dict] = []
     trace_prompt_events: list[dict] = []
+    # 历史压缩的滚动摘要：每次压缩都把“旧摘要 + 本次旧消息”合并成新摘要。
+    # 最终只保留一段摘要，但它应该覆盖更早历史的关键信息。
+    rolling_history_summary = ""
 
     if selected_memory.get("status") in {"partial", "error"}:
         warnings.append("memory selection completed with errors")
@@ -608,6 +625,11 @@ def _run_conversation_loop(
                     "event": "prompt_switch",
                     "at_turn": turn_index,
                 })
+        # 本轮开始时先把当前 prompt 写回 SystemMessage。
+        # 注意：必须放在历史压缩之前，否则压缩追加到 SystemMessage 的摘要会被覆盖。
+        if not current_resume_step and conversation_messages and conversation_messages[0]["role"] == "system":
+            conversation_messages[0]["content"] = current_system_prompt
+
 
         # 每轮开始前检查历史是否超长，超长则调用 B1 压缩。
         if execution_mode == "integrated" and model_file is not None and not current_resume_step:
@@ -615,14 +637,19 @@ def _run_conversation_loop(
 
             max_tokens = _get_max_input_tokens(model_file)
             before_len = len(conversation_messages)
-            conversation_messages = _compress_history(
+            # _compress_history 只压缩后续传给 B4 的 messages 上下文。
+            # trace.turns 作为审计日志仍然完整保留，不会因为压缩被删除。
+            conversation_messages, rolling_history_summary = _compress_history(
                 conversation_messages,
                 max_tokens,
                 str(model_file),
                 str(output_dir),
                 llm_calls_total + 1,
+                previous_summary=rolling_history_summary,
             )
             if len(conversation_messages) < before_len:
+                # compress_events 是验收历史压缩的主证据：
+                # before_messages/after_messages 展示压缩前后上下文条数变化。
                 trace_compress_events.append({
                     "event": "compress",
                     "before_messages": before_len,
@@ -630,6 +657,14 @@ def _run_conversation_loop(
                     "at_turn": turn_index,
                     "at_llm_call": llm_calls_total,
                 })
+            elif rolling_history_summary.strip() and conversation_messages and conversation_messages[0]["role"] == "system":
+                # 没有新压缩时也继续把滚动摘要放进 SystemMessage，避免旧上下文丢失。
+                conversation_messages[0]["content"] = (
+                    current_system_prompt
+                    + "\n\n## 历史对话摘要\n\n"
+                    + "以下为之前对话轮次的压缩摘要，保留关键信息：\n"
+                    + rolling_history_summary.strip()
+                )
 
         # 真正跑本轮前先保存 checkpoint，方便失败后续跑。
         if execution_mode == "integrated" and not current_resume_step:
@@ -642,9 +677,7 @@ def _run_conversation_loop(
         turn_outdir = output_dir / f"turn_{turn_index}"
         turn_outdir.mkdir(parents=True, exist_ok=True)
 
-        # 本轮调用前把当前 prompt 写回 SystemMessage。
-        if conversation_messages and conversation_messages[0]["role"] == "system":
-            conversation_messages[0]["content"] = current_system_prompt
+
 
         llm_calls_before = llm_calls_total
         tool_rounds_before = tool_rounds_total
@@ -860,6 +893,7 @@ def run_agent(
     raise_on_error: bool = True,
 ) -> dict:
     # 对外主入口：Web server、CLI、batch 最终都会调用到这里或它的包装。
+    # 验收讲解：这里决定执行模式、加载 B3/B4/B5 配置，并选择单轮或多轮流程。
     started = perf_counter()
     input_file = Path(input_path).resolve()
     output_dir = Path(outdir).resolve()
