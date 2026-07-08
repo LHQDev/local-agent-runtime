@@ -68,7 +68,7 @@ def _generate_summary(
         model_file,
         summary_prompt,
         [],  # no tools for summary
-        "mock",  # default to mock; in production this would use real LLM
+        "prompt_json",  # default to mock; in production this would use real LLM
         output_dir,
         f"compress_summary_{call_index:03d}",
     )
