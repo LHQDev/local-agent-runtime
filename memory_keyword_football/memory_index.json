@@ -87,15 +87,5 @@
     "conversation_id": "worldcup_global_rules_001",
     "created_at": "2026-07-08T12:47:44+08:00",
     "updated_at": "2026-07-08T12:55:39+08:00"
-  },
-  "mem_conversation_worldcup_tactical_report_long_001": {
-    "memory_id": "mem_conversation_worldcup_tactical_report_long_001",
-    "memory_type": "conversation",
-    "title": "Conversation worldcup_tactical_report_long_001",
-    "summary": "本轮任务是生成一份世界杯足球比赛的长篇战术复盘，重点分析前锋、中场、门将和\nVAR 判罚对比赛结果的影响。\n\n第一部分：前锋进攻。世界杯比赛中，前锋需要通过反越位跑位、禁区抢点、远射和回\n撤接应制造机会。当前锋面对高位防线时，最有效的方式是观察中后卫身后空间，在中\n场球员送出直塞前提前启动。前锋的射门选择包括推射远角、抢前点垫射和禁区外低\n射。\n\n第二部分：中场组织。中场球员决定球队节奏。控球型中",
-    "path": "conversations/worldcup_tactical_report_long_001.md",
-    "conversation_id": "worldcup_tactical_report_long_001",
-    "created_at": "2026-07-08T13:26:17+08:00",
-    "updated_at": "2026-07-08T13:33:52+08:00"
   }
 }
