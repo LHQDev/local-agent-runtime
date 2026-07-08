@@ -93,6 +93,20 @@ DEMO_META = [
         "description": "从 query 提取关键词并排序返回最相关 memory。",
     },
     {
+        "id": "b5_vector",
+        "module": "B5",
+        "category": "进阶",
+        "label": "向量 Top-K 检索",
+        "description": "使用本地 fastembed 中文向量模型按语义相似度召回 memory。",
+    },
+    {
+        "id": "b5_compress_llm",
+        "module": "B5",
+        "category": "进阶",
+        "label": "LLM 摘要压缩",
+        "description": "保存长对话 memory 时调用本地模型生成结构化摘要并写入压缩报告。",
+    },
+    {
         "id": "b5_save",
         "module": "B5",
         "category": "基础",
@@ -176,7 +190,23 @@ SAMPLES = {
         "query": "世界杯中门将的职责是什么？",
         "top_k": 2,
         "use_global_memory": False,
-        "min_score": 10
+        "min_score": 10,
+    },
+    "b5_vector": {
+        "module": "B5",
+        "operation": "vector_retrieval",
+        "config": "../configs/memory.yaml",
+        "query": "足球比赛中守门员负责哪些任务，点球时如何做扑救判断？",
+        "top_k": 2,
+        "use_global_memory": True,
+    },
+    "b5_compress_llm": {
+        "module": "B5",
+        "operation": "save_memory",
+        "config": "../configs/memory.yaml",
+        "save_type": "conversation",
+        "save_input_path": "../data/memory_inputs/memory_save_long_input.json",
+        "model_config": "../configs/model_b5_local.yaml",
     },
     "b5_save": {
         "module": "B5",
@@ -393,15 +423,38 @@ def _run_b5_vector(payload: dict, run_dir: Path) -> dict:
 
 
 def _run_b5_save(payload: dict, run_dir: Path) -> dict:
+    config_path = str(_resolve_code_path(payload.get("config") or "../configs/memory_keyword_football.yaml"))
+    model_config = str(_resolve_code_path(payload.get("model_config"))) if payload.get("model_config") else None
+    save_type = str(payload.get("save_type") or "conversation")
+    conversation_id = str(payload.get("conversation_id") or "webui_demo")
+    messages_path = _resolve_code_path(payload.get("messages_path"))
+    trace_path = _resolve_code_path(payload.get("trace_path"))
+    answer_path = _resolve_code_path(payload.get("answer_path"))
+
+    if payload.get("save_input_path"):
+        input_path = _resolve_code_path(payload.get("save_input_path"))
+        data = read_json(input_path)
+        if not isinstance(data, dict):
+            raise ValueError("save_input_path must contain a JSON object")
+        save_type = str(data.get("save_type") or save_type)
+        conversation_id = str(data.get("conversation_id") or conversation_id)
+        base = input_path.parent
+        messages_path = (base / data["messages_path"]).resolve()
+        trace_path = (base / data["trace_path"]).resolve()
+        answer_path = (base / data["answer_path"]).resolve()
+
+    if not messages_path or not trace_path or not answer_path:
+        raise ValueError("save_memory requires save_input_path or messages_path/trace_path/answer_path")
+
     result = save_memory(
-        str(_resolve_code_path(payload.get("config") or "../configs/memory_keyword_football.yaml")),
-        str(payload.get("conversation_id") or "webui_demo"),
-        str(payload.get("save_type") or "conversation"),
-        str(_resolve_code_path(payload.get("messages_path"))),
-        str(_resolve_code_path(payload.get("trace_path"))),
-        str(_resolve_code_path(payload.get("answer_path"))),
+        config_path,
+        conversation_id,
+        save_type,
+        str(messages_path),
+        str(trace_path),
+        str(answer_path),
         str(run_dir),
-        str(_resolve_code_path(payload.get("model_config"))) if payload.get("model_config") else None,
+        model_config,
     )
     return {
         "status": result.get("status", "success"),
@@ -414,7 +467,11 @@ def _run_b5_save(payload: dict, run_dir: Path) -> dict:
             "path": result.get("path"),
         },
         "result": result,
-        "artifacts": [_artifact(run_dir / "saved_memory.json", "saved_memory"), _artifact(run_dir / "memory_log.jsonl", "memory_log")],
+        "artifacts": [
+            _artifact(run_dir / "saved_memory.json", "saved_memory"),
+            _artifact(run_dir / "memory_llm_summary.json", "memory_llm_summary"),
+            _artifact(run_dir / "memory_log.jsonl", "memory_log"),
+        ],
     }
 
 
