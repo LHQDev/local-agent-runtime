@@ -19,6 +19,7 @@ def _local_name(tag: str) -> str:
 
 
 def _normalize_text(text: str) -> str:
+    # 清理不可打印字符并压缩空白，输出更适合后续展示和交给模型。
     text = "".join(char if char in {"\n", "\t"} or char.isprintable() else " " for char in text)
     lines = []
     for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
@@ -32,6 +33,7 @@ def _text_from_paragraph(paragraph: ElementTree.Element) -> str:
     parts: list[str] = []
     for node in paragraph.iter():
         name = _local_name(node.tag)
+        # Office XML 常把正文拆在多个文本节点里，这里把文字、制表和换行重新拼起来。
         if name == "t" and node.text:
             parts.append(node.text)
         elif name == "tab":
@@ -43,6 +45,7 @@ def _text_from_paragraph(paragraph: ElementTree.Element) -> str:
 
 def _read_xml_from_zip(source: Path, member_name: str) -> ElementTree.Element:
     try:
+        # DOCX/PPTX 本质上是 zip 容器，正文和幻灯片内容都存放在内部 XML 文件里。
         with zipfile.ZipFile(source) as archive:
             with archive.open(member_name) as handle:
                 return ElementTree.fromstring(handle.read())
@@ -56,6 +59,7 @@ def _read_xml_from_zip(source: Path, member_name: str) -> ElementTree.Element:
 
 def _read_docx(source: Path) -> tuple[str, dict, list[str]]:
     root = _read_xml_from_zip(source, "word/document.xml")
+    # 逐段提取正文段落，保留自然的段落换行。
     paragraphs = [_text_from_paragraph(node) for node in root.iter() if _local_name(node.tag) == "p"]
     paragraphs = [text for text in paragraphs if text]
     return "\n".join(paragraphs), {"paragraph_count": len(paragraphs)}, []
@@ -83,6 +87,7 @@ def _read_pptx(source: Path) -> tuple[str, dict, list[str]]:
                     root = ElementTree.fromstring(archive.read(slide_name))
                 except ElementTree.ParseError as exc:
                     raise ValueError(f"invalid slide XML: {slide_name}") from exc
+                # 每页幻灯片按段落提取文本，并在输出里保留 Slide 编号方便定位。
                 paragraphs = [_text_from_paragraph(node) for node in root.iter() if _local_name(node.tag) == "p"]
                 paragraphs = [text for text in paragraphs if text]
                 if paragraphs:
@@ -130,6 +135,7 @@ def _decode_pdf_literal(value: bytes) -> str:
             result.append(escapes[escaped])
             index += 1
         elif 48 <= escaped <= 55:
+            # PDF 字面量里可能出现八进制转义，例如 \\050 表示 '('。
             digits = bytes([escaped])
             index += 1
             while index < len(value) and len(digits) < 3 and 48 <= value[index] <= 55:
@@ -160,6 +166,7 @@ def _pdf_strings(payload: bytes) -> list[str]:
     strings = []
     literal_pattern = rb"\((?:\\.|[^\\()])*\)"
     hex_pattern = rb"<([0-9A-Fa-f\s]+)>"
+    # 匹配常见 PDF 文本绘制指令，把字面量字符串和十六进制字符串都尽量提取出来。
     for match in re.finditer(literal_pattern + rb"\s*(?:Tj|'|\")", payload, flags=re.DOTALL):
         literal = match.group(0)
         strings.append(_decode_pdf_literal(literal[1 : literal.rfind(b")")]))
@@ -190,6 +197,7 @@ def _pdf_streams(raw: bytes) -> tuple[list[bytes], list[str]]:
         payload = match.group(1)
         if b"/FlateDecode" in dictionary:
             try:
+                # 很多 PDF 文本流会先经过 Flate 压缩，需要先解压才能继续抽字符串。
                 payload = zlib.decompress(payload)
             except zlib.error:
                 warnings.append("skipped a FlateDecode stream that could not be decompressed")
@@ -213,6 +221,7 @@ def _read_pdf(source: Path) -> tuple[str, dict, list[str]]:
         chunks.extend(_pdf_strings(stream))
     text = "\n".join(chunks)
     if not text.strip():
+        # 扫描版 PDF 往往只有图片没有可复制文字，这里返回告警而不是直接报错。
         warnings.append("no extractable PDF text was found; scanned PDFs or custom font encodings may need OCR")
     page_count = len(re.findall(rb"/Type\s*/Page\b", raw))
     return text, {"page_count": page_count, "stream_count": len(streams)}, warnings
@@ -226,6 +235,7 @@ def document_reader(path: str, max_chars: int = 4000, *, data_root: str | None =
     if max_chars > MAX_RETURN_CHARS:
         raise ValueError(f"max_chars must not exceed {MAX_RETURN_CHARS}")
 
+    # 先把路径限制在 data_root 下，和其他本地读取类 Skill 保持一致的安全边界。
     source, root = resolve_data_path(path, data_root)
     suffix = source.suffix.lower()
     if suffix not in SUPPORTED_SUFFIXES:
@@ -236,6 +246,7 @@ def document_reader(path: str, max_chars: int = 4000, *, data_root: str | None =
     if file_size > MAX_FILE_BYTES:
         raise ValueError(f"document file is too large: {file_size} bytes")
 
+    # 按文件类型选择不同的文本抽取策略。
     if suffix == ".pdf":
         extracted, metadata, warnings = _read_pdf(source)
     elif suffix == ".docx":

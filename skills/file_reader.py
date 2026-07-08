@@ -6,6 +6,7 @@ from skills import resolve_data_path
 def file_reader(path: str, max_chars: int = 2000, *, data_root: str | None = None) -> dict:
     if not isinstance(max_chars, int) or isinstance(max_chars, bool) or max_chars <= 0:
         raise ValueError("max_chars must be a positive integer")
+    # 目录沙箱
     source, root = resolve_data_path(path, data_root)
     if source.suffix.lower() not in {".txt", ".md"}:
         raise ValueError("file_reader only supports .txt and .md files")

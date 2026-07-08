@@ -28,6 +28,7 @@ def _parse_key_value_lines(text: str) -> dict[str, str]:
 def _safe_output_path(output_dir: str | None, output_filename: str | None, target_format: str) -> Path:
     directory = Path(output_dir).resolve() if output_dir else DEFAULT_OUTPUT_DIR.resolve()
     raw_name = output_filename.strip() if isinstance(output_filename, str) and output_filename.strip() else DEFAULT_FILENAMES[target_format]
+    # 防止路径穿越漏洞
     name = Path(raw_name).name
     suffix = SUFFIXES[target_format]
     path = Path(name)

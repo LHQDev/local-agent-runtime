@@ -8,13 +8,14 @@ from skills import resolve_data_path
 
 
 MAX_INDEXED_FILE_BYTES = 2_000_000
-# Lightweight tokenizer: English-like words plus contiguous Chinese characters.
+# 分词器: 英文/数字/下划线连续串 + 连续中文字符
 TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]+")
 
 
+# "Hello, Gary Gan!" -> ["hello", "gary", "gan"]
 def _query_terms(query: str) -> list[str]:
     terms = [term.casefold() for term in TOKEN_PATTERN.findall(query)]
-    # Preserve user term order while removing duplicates; fallback handles symbol-only queries.
+    # 去重但保留顺序；结果为空，返回整个 query.casefold() 
     return list(dict.fromkeys(terms or [query.casefold()]))
 
 
@@ -25,7 +26,7 @@ def _token_counts(text: str) -> Counter[str]:
 def _term_counts(text: str, terms: list[str]) -> dict[str, int]:
     lowered = text.casefold()
     token_counts = _token_counts(text)
-    # Substring count catches Chinese phrases; token count handles English word boundaries.
+    # 子串匹配，适合中文短语; 按 token 计数，适合英文单词
     return {term: max(lowered.count(term), token_counts.get(term, 0)) for term in terms}
 
 
@@ -50,6 +51,7 @@ def _snippet(text: str, terms: list[str], radius: int = 80) -> str:
 
 def _rank_documents(documents: list[dict], terms: list[str]) -> list[dict]:
     doc_count = len(documents)
+    # 计算每个查询词出现在多少篇文档里
     document_frequency = {
         term: sum(1 for document in documents if document["term_counts"].get(term, 0) > 0)
         for term in terms
@@ -62,7 +64,7 @@ def _rank_documents(documents: list[dict], terms: list[str]) -> list[dict]:
             term_frequency = document["term_counts"].get(term, 0)
             if not term_frequency:
                 continue
-            # Small TF-IDF style score: rarer terms and path hits rank higher.
+            # score += (词频 * 稀有度) / 长度惩罚
             idf = math.log((doc_count + 1) / (document_frequency[term] + 0.5)) + 1
             score += (term_frequency / (1 + token_length / 120)) * idf
             if term in document["path"].casefold():
@@ -77,6 +79,7 @@ def _rank_documents(documents: list[dict], terms: list[str]) -> list[dict]:
                 "matched_terms": matched_terms,
             }
         )
+    # 先按 score 降序，分数相同时按 path 升序
     ranked.sort(key=lambda item: (-item["score"], item["path"]))
     return ranked
 
@@ -108,7 +111,6 @@ def local_file_search(
     for path in sorted(search_root.rglob("*")):
         if not path.is_file() or path.suffix.lower() not in normalized_extensions:
             continue
-        # Avoid indexing unexpectedly large local files during interactive demos.
         if path.stat().st_size > MAX_INDEXED_FILE_BYTES:
             continue
         text = path.read_text(encoding="utf-8")

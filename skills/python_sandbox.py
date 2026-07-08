@@ -39,9 +39,11 @@ import statistics
 import sys
 import traceback
 
+# 子进程从标准输入读取用户代码，避免把代码直接拼进命令行。
 source = sys.stdin.read()
 stdout_buffer = io.StringIO()
 stderr_text = ""
+# 只暴露一小部分安全内建函数，避免代码直接接触文件、导入和解释器环境。
 safe_builtins = {
     "abs": abs,
     "all": all,
@@ -72,6 +74,7 @@ namespace = {
     "statistics": statistics,
 }
 try:
+    # 捕获用户代码的 print 输出，最后统一包成 JSON 返回给父进程。
     with contextlib.redirect_stdout(stdout_buffer):
         exec(compile(source, "<python_sandbox>", "exec"), namespace, namespace)
     status = "success"
@@ -83,7 +86,7 @@ print(json.dumps({"status": status, "stdout": stdout_buffer.getvalue(), "stderr"
 
 
 def _validate_code(code: str) -> None:
-    # Static checks block high-risk syntax before starting the isolated runner process.
+    # 在真正启动子进程前先做 AST 静态检查，尽早拦截高风险语法。
     try:
         tree = ast.parse(code, mode="exec")
     except SyntaxError as exc:
@@ -94,14 +97,16 @@ def _validate_code(code: str) -> None:
         if isinstance(node, (ast.Global, ast.Nonlocal)):
             raise ValueError("global and nonlocal statements are not allowed")
         if isinstance(node, ast.Name) and node.id in FORBIDDEN_NAMES:
+            # 禁止直接调用 open/eval/exec/__import__ 等高风险名称。
             raise ValueError(f"name is not allowed in python_sandbox: {node.id}")
         if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
+            # 限制 dunder 属性，减少通过对象元编程绕过限制的机会。
             raise ValueError("dunder attributes are not allowed in python_sandbox")
 
 
 def _workdir(output_dir: str | None) -> Path:
     if output_dir:
-        # Keep demo sandbox artifacts under the requested output directory for review.
+        # 把沙箱运行目录放到输出目录下，便于调试时查看临时产物。
         root = Path(output_dir).resolve() / "sandbox_runs"
         root.mkdir(parents=True, exist_ok=True)
         return Path(tempfile.mkdtemp(prefix="run_", dir=root))
@@ -131,7 +136,7 @@ def python_sandbox(
     _validate_code(code)
     cwd = _workdir(output_dir)
     try:
-        # Run snippets in a fresh isolated Python process with stdin code and a hard timeout.
+        # 在全新的 Python 子进程里执行代码，并施加硬超时，避免阻塞主进程。
         completed = subprocess.run(
             [sys.executable, "-I", "-c", RUNNER],
             input=code,
@@ -149,7 +154,7 @@ def python_sandbox(
     if stdout.strip():
         import json
 
-        # The runner prints one JSON envelope; user stdout is nested inside that envelope.
+        # RUNNER 最终只打印一个 JSON 包，真正的用户 stdout/stderr 被包在里面。
         runner_payload = json.loads(stdout)
         stdout = runner_payload.get("stdout", "")
         stderr = stderr + runner_payload.get("stderr", "")
