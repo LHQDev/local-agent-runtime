@@ -42,6 +42,7 @@ def _load_tools_config(tools_config: str | Path) -> tuple[Path, dict]:
 
 
 def _resolve_toolset(config: dict, toolset: str | None) -> tuple[str, list[str]]:
+    # tool选择
     selected = toolset or config.get("default_toolset")
     if not isinstance(selected, str) or selected not in config["toolsets"]:
         raise ValueError(f"toolset does not exist: {selected}")
@@ -60,6 +61,7 @@ def _load_tool_function(definition: dict) -> Any:
 
 
 def _json_schema_from_annotation(annotation: Any) -> dict:
+    # param.annotation
     if annotation is inspect.Signature.empty:
         return {"type": "string"}
     if isinstance(annotation, str):
@@ -77,8 +79,10 @@ def _json_schema_from_annotation(annotation: Any) -> dict:
         if normalized.startswith("dict[") or normalized == "dict":
             return {"type": "object"}
         return {"type": "string"}
+    # 对于 list[str] 等复杂类型拆出类型来源和内部参数
     origin = get_origin(annotation)
     args = get_args(annotation)
+    # 处理普通非嵌套类型，转为json schema字符串类型
     if origin is None:
         if annotation is str or annotation is Path:
             return {"type": "string"}
@@ -93,9 +97,11 @@ def _json_schema_from_annotation(annotation: Any) -> dict:
         if annotation is list:
             return {"type": "array"}
         return {"type": "string"}
+    # 针对 annotation = int | None 的情况返回排除了None后的
     if str(origin) in {"typing.Union", "types.UnionType"} or origin.__class__.__name__ == "UnionType":
         non_none = [item for item in args if item is not type(None)]
         return _json_schema_from_annotation(non_none[0]) if non_none else {"type": "string"}
+    # 针对嵌套类型
     if origin in {list, tuple, set}:
         schema = {"type": "array"}
         if args:
@@ -107,23 +113,34 @@ def _json_schema_from_annotation(annotation: Any) -> dict:
 
 
 def _infer_parameters_from_function(function: Any) -> tuple[dict, list[str], list[str]]:
+    # 取函数签名
     signature = inspect.signature(function)
+    # 读取函数类型注解
     try:
         type_hints = get_type_hints(function)
     except Exception:
         type_hints = {}
+    
     properties = {}
     required = []
     injected = []
+
     for name, param in signature.parameters.items():
+        # data_root 和 output_dir 注入信息不暴露给llm
         if name in INJECTED_PARAMETERS:
             injected.append(name)
             continue
+        # 跳过 *args 和 **kwargs
         if param.kind in {inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD}:
             continue
+        # 处理普通参数
+        # 先去 type_hints 里找参数 name 对应的类型；如果找不到，就用 param.annotation
         annotation = type_hints.get(name, param.annotation)
+        # 解析出这个参数的类型
         schema = _json_schema_from_annotation(annotation)
+        # 添加默认描述
         schema.setdefault("description", f"Inferred from Python parameter `{name}`.")
+        # 有默认值在schema中添加字段，无默认值放到必填序列
         if param.default is not inspect.Parameter.empty:
             default = param.default
             if default is not None and isinstance(default, (str, int, float, bool, list, dict)):
@@ -131,17 +148,20 @@ def _infer_parameters_from_function(function: Any) -> tuple[dict, list[str], lis
         else:
             required.append(name)
         properties[name] = schema
+    # 返回推断结果。
     return properties, required, injected
 
 
 def _schema_from_function(definition: dict, configured_parameters: dict | None = None) -> tuple[dict, dict]:
+    '''从真实 Python 函数签名推断参数'''
     function = _load_tool_function(definition)
     inferred_properties, inferred_required, injected = _infer_parameters_from_function(function)
-    configured_parameters = configured_parameters or {}
+    configured_parameters = configured_parameters or {} # 只在merged中有效
     properties = {}
     for name, inferred in inferred_properties.items():
         merged = dict(inferred)
         configured = configured_parameters.get(name)
+        # 从tools.yaml合并函数描述以及数组类型
         if isinstance(configured, dict):
             if configured.get("description"):
                 merged["description"] = configured["description"]
@@ -160,12 +180,37 @@ def _schema_from_function(definition: dict, configured_parameters: dict | None =
 
 
 def _schema_audit(tool_name: str, definition: dict) -> dict:
+    '''
+        missing_parameters_in_tools_yaml
+        Python 函数有这个参数，但 tools.yaml 没写。
+
+        extra_parameters_in_tools_yaml
+        tools.yaml 写了这个参数，但 Python 函数没有。
+
+        type_mismatch
+        同一个参数，tools.yaml 和 Python 类型不一致。
+
+        required_mismatch
+        必填参数列表不一致。
+
+        它的作用是保障：
+
+        LLM 看到的工具 schema
+        和
+        B2 里真实可调用的 Python 函数
+        保持一致
+    '''
+    # 取出参数定义和必填参数列表
     configured_parameters = definition.get("parameters", {})
     configured_required = definition.get("required", [])
+    # 加载函数
     function = _load_tool_function(definition)
+    # 得到参数schema
     inferred_properties, inferred_required, injected = _infer_parameters_from_function(function)
+    # 取tool.yaml 和 python函数的参数组成集合
     configured_names = set(configured_parameters) if isinstance(configured_parameters, dict) else set()
     inferred_names = set(inferred_properties)
+    # 检查同名参数类型以及必填参数是否一致
     type_mismatches = []
     if isinstance(configured_parameters, dict):
         for name in sorted(configured_names & inferred_names):
@@ -174,6 +219,7 @@ def _schema_audit(tool_name: str, definition: dict) -> dict:
             if configured_type != inferred_type:
                 type_mismatches.append({"parameter": name, "configured": configured_type, "inferred": inferred_type})
     required_mismatch = sorted(set(configured_required) ^ set(inferred_required)) if isinstance(configured_required, list) else inferred_required
+
     issues = []
     if inferred_names - configured_names:
         issues.append("missing_parameters_in_tools_yaml")
@@ -200,6 +246,7 @@ def _schema_audit(tool_name: str, definition: dict) -> dict:
 
 
 def _parameter_schema(tool: dict) -> dict:
+    '''完全相信 tools.yaml 里的 parameters 和 required'''
     raw_parameters = tool.get("parameters", {})
     if not isinstance(raw_parameters, dict):
         raise ValueError("tool parameters must be an object")
@@ -225,14 +272,18 @@ def get_tools_schema(
     outdir: str | None = None,
     schema_source: str = "config",
 ) -> list[dict]:
+    # 限制取值
     if schema_source not in {"config", "inferred", "merged"}:
         raise ValueError("schema_source must be config, inferred, or merged")
+    # 取tool.yaml 和 工具列表
     _, config = _load_tools_config(tools_config)
     selected, tool_names = _resolve_toolset(config, toolset)
-    print("selected : ", selected)
-    print("tool_names : ", tool_names)
+    # print("selected : ", selected)
+    # print("tool_names : ", tool_names)
+    # 最终给 LLM 的工具说明
     schema = []
     audits = []
+    # 检查工具定义
     for name in tool_names:
         tool = config["tools"].get(name)
         if not isinstance(tool, dict):
@@ -265,6 +316,7 @@ def get_tools_schema(
                 },
             }
         )
+    # 每个工具包装成 LLM 可读的 function schema，生成一份配置/函数一致性检查报告；如果指定了输出目录，就保存 tools_schema.json、tool_schema_report.json 和 tool_schema_audit.json。
     issue_count = sum(1 for item in audits if item["status"] != "aligned")
     report = {
         "status": "success" if issue_count == 0 else "warning",
@@ -287,6 +339,7 @@ def get_tools_schema(
 
 
 def _validate_args(args: dict, definition: dict) -> None:
+    # 校验
     parameter_schema = _parameter_schema(definition)
     properties = parameter_schema["properties"]
     missing = [name for name in parameter_schema["required"] if name not in args]
@@ -315,6 +368,7 @@ def _parse_json_string(value: str) -> Any:
 
 
 def _coerce_value(value: Any, expected_type: str) -> tuple[Any, str | None]:
+    # 恢复参数
     if expected_type == "string":
         if isinstance(value, str):
             stripped = value.strip()
@@ -351,6 +405,53 @@ def _coerce_value(value: Any, expected_type: str) -> tuple[Any, str | None]:
 
 
 def _recover_tool_call(raw_call: dict, call: dict, definition: dict | None) -> tuple[dict, dict]:
+    '''
+        1. 工具名前后空白
+        " search"   -> "search"
+        "search "   -> "search"
+        " search "  -> "search"
+        "\nsearch"  -> "search"
+        "search\n"  -> "search"
+        "\tsearch"  -> "search"
+        "search\t"  -> "search"
+        "\n search\t" -> "search"
+        记录：
+        {
+            "action": "trim_tool_name",
+            "before": 原工具名,
+            "after": 修复后工具名
+        }
+        2. 参数名前后空白
+        记录：
+        {
+            "action": "trim_parameter_name",
+            "before": 原参数名,
+            "after": 修复后参数名
+        }
+        3. 参数值类型不匹配但可转换的问题
+        "10" -> 10
+        1 -> "1"
+        "true" -> True
+        "True" -> True
+        " TRUE " -> True
+        "1" -> True
+        "yes" -> True
+        "YES" -> True
+        "[1, 2, 3]" -> [1, 2, 3]
+        '["a", "b"]' -> ["a", "b"]
+        " [] " -> []
+        '{"a": 1}' -> {"a": 1}
+        '{"query": "python", "limit": 10}' -> {"query": "python", "limit": 10}
+        " {} " -> {}
+        4. 记录类型转换失败，但不强行修复
+        {
+            "action": "coercion_failed",
+            "parameter": "limit",
+            "type": "ValueError",
+            "message": "具体错误信息"
+        }
+
+    '''
     recovered_call = {"id": call["id"], "name": call["name"].strip(), "args": dict(call["args"])}
     actions = []
     if recovered_call["name"] != call["name"]:
@@ -382,25 +483,31 @@ def _recover_tool_call(raw_call: dict, call: dict, definition: dict | None) -> t
 
 
 def _cache_key(name: str, args: dict) -> str:
+    # 把工具名和参数打包成 JSON 字符串，对字典 key 排序
     payload = json.dumps({"name": name, "args": args}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    # 计算 SHA-256 哈希， 返回的是一个 64 位十六进制字符串
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _cache_path(cache_dir: Path, cache_key: str) -> Path:
+    # 返回 cache_dir/cache_key.json
     return cache_dir / f"{cache_key}.json"
 
 
 def _read_cache(cache_dir: Path, cache_key: str) -> dict | None:
+    # 读取缓存文件
     path = _cache_path(cache_dir, cache_key)
     if not path.is_file():
         return None
     cached = read_json(path)
+    # 整个缓存内容必须是字典 "skill_result" 也必须是字典
     if not isinstance(cached, dict) or not isinstance(cached.get("skill_result"), dict):
         return None
     return cached
 
 
 def _write_cache(cache_dir: Path, cache_key: str, name: str, args: dict, result: dict) -> Path:
+    # 创建缓存文件并写入
     cache_dir.mkdir(parents=True, exist_ok=True)
     path = _cache_path(cache_dir, cache_key)
     write_json(
@@ -417,277 +524,19 @@ def _write_cache(cache_dir: Path, cache_key: str, name: str, args: dict, result:
 
 
 def _tool_cache_enabled(definition: dict) -> bool:
+    # 判断是否启用cache
     cache_value = definition.get("cache")
     if cache_value is None:
         return True
     return bool(cache_value)
 
 
-def _average(values: list[float]) -> float:
-    return round(sum(values) / len(values), 3) if values else 0.0
-
-
-def _rate(part: int, total: int) -> float:
-    return round(part / total, 4) if total else 0.0
-
-
-def _read_tool_call_log(path: str | Path) -> list[dict]:
-    log_path = Path(path)
-    if not log_path.is_file():
-        raise FileNotFoundError(f"tool call log not found: {log_path}")
-    records = []
-    with log_path.open("r", encoding="utf-8") as handle:
-        for line_number, line in enumerate(handle, start=1):
-            stripped = line.strip()
-            if not stripped:
-                continue
-            record = json.loads(stripped)
-            if not isinstance(record, dict):
-                raise ValueError(f"tool call log line {line_number} must be an object")
-            records.append(record)
-    return records
-
-
-def _short_schema_text(text: str, limit: int = 64) -> str:
-    normalized = " ".join(str(text).split())
-    return normalized[:limit] if normalized else "Use this tool when appropriate."
-
-
-def _schema_description_variant(tools_schema: list[dict], profile: str) -> list[dict]:
-    variant = deepcopy(tools_schema)
-    for item in variant:
-        function = item.get("function", {}) if isinstance(item, dict) else {}
-        parameters = function.get("parameters", {}) if isinstance(function, dict) else {}
-        properties = parameters.get("properties", {}) if isinstance(parameters, dict) else {}
-        if profile == "clear":
-            continue
-        if profile == "concise":
-            function["description"] = _short_schema_text(function.get("description", ""), 72)
-            for parameter in properties.values():
-                if isinstance(parameter, dict):
-                    parameter["description"] = _short_schema_text(parameter.get("description", ""), 48)
-        elif profile == "ambiguous":
-            function["description"] = "Use this tool if it may help answer the user request."
-            for parameter in properties.values():
-                if isinstance(parameter, dict):
-                    parameter["description"] = "Input value."
-        else:
-            raise ValueError(f"unknown schema variant profile: {profile}")
-    return variant
-
-
-def _expected_tool_call(case: dict) -> dict:
-    expected = case.get("expected")
-    if not isinstance(expected, dict):
-        raise ValueError(f"case {case.get('id')} expected must be an object")
-    return {
-        "id": expected.get("id") or f"{case.get('id', 'case')}_expected",
-        "name": expected.get("name"),
-        "args": expected.get("args", {}),
-    }
-
-
-def _prediction_tool_call(raw_prediction: Any, case_id: str, variant_id: str) -> tuple[dict | None, dict | None]:
-    try:
-        if isinstance(raw_prediction, dict) and "tool_calls" in raw_prediction:
-            tool_calls = raw_prediction.get("tool_calls")
-            if not isinstance(tool_calls, list) or not tool_calls:
-                raise ValueError("prediction must contain at least one tool call")
-            raw_prediction = tool_calls[0]
-        return normalize_tool_call(raw_prediction, 0), None
-    except Exception as exc:
-        return None, {
-            "case_id": case_id,
-            "variant_id": variant_id,
-            "type": type(exc).__name__,
-            "message": str(exc),
-        }
-
-
-def _args_subset_match(expected_args: dict, predicted_args: dict) -> bool:
-    return all(key in predicted_args and predicted_args[key] == value for key, value in expected_args.items())
-
-
-def _evaluate_schema_accuracy_case(case: dict, variant_id: str) -> dict:
-    case_id = str(case.get("id"))
-    expected = _expected_tool_call(case)
-    predictions = case.get("predictions", {})
-    raw_prediction = predictions.get(variant_id) if isinstance(predictions, dict) else None
-    predicted, error = _prediction_tool_call(raw_prediction, case_id, variant_id)
-    expected_args = expected.get("args", {}) if isinstance(expected.get("args"), dict) else {}
-    predicted_args = predicted.get("args", {}) if predicted else {}
-    tool_correct = bool(predicted and predicted.get("name") == expected.get("name"))
-    required_args_correct = bool(tool_correct and _args_subset_match(expected_args, predicted_args))
-    exact_args_correct = bool(required_args_correct and predicted_args == expected_args)
-    exact_call_correct = bool(tool_correct and exact_args_correct)
-    return {
-        "case_id": case_id,
-        "user": case.get("user"),
-        "variant_id": variant_id,
-        "expected": expected,
-        "predicted": predicted,
-        "parse_error": error,
-        "tool_correct": tool_correct,
-        "required_args_correct": required_args_correct,
-        "exact_args_correct": exact_args_correct,
-        "exact_call_correct": exact_call_correct,
-    }
-
-
-def build_schema_accuracy_report(batch: dict, tools_schema: list[dict], outdir: str | None = None) -> dict:
-    if not isinstance(batch, dict):
-        raise ValueError("schema accuracy batch must be an object")
-    variants = batch.get("schema_variants")
-    cases = batch.get("cases")
-    if not isinstance(variants, list) or not variants:
-        raise ValueError("schema accuracy batch must define schema_variants")
-    if not isinstance(cases, list) or not cases:
-        raise ValueError("schema accuracy batch must define cases")
-    output_dir = Path(outdir) if outdir else None
-    report_variants = []
-    case_results = []
-    for variant in variants:
-        if not isinstance(variant, dict) or not isinstance(variant.get("id"), str):
-            raise ValueError("each schema variant must contain an id")
-        variant_id = variant["id"]
-        profile = variant.get("profile", variant_id)
-        variant_schema = _schema_description_variant(tools_schema, profile)
-        if output_dir:
-            write_json(variant_schema, output_dir / "schema_variants" / f"{variant_id}_tools_schema.json")
-        variant_results = [_evaluate_schema_accuracy_case(case, variant_id) for case in cases]
-        case_results.extend(variant_results)
-        total = len(variant_results)
-        tool_correct = sum(1 for item in variant_results if item["tool_correct"])
-        required_args_correct = sum(1 for item in variant_results if item["required_args_correct"])
-        exact_call_correct = sum(1 for item in variant_results if item["exact_call_correct"])
-        parse_errors = sum(1 for item in variant_results if item["parse_error"] is not None)
-        report_variants.append(
-            {
-                "variant_id": variant_id,
-                "profile": profile,
-                "description": variant.get("description", ""),
-                "total_cases": total,
-                "tool_name_accuracy": _rate(tool_correct, total),
-                "required_args_accuracy": _rate(required_args_correct, total),
-                "exact_call_accuracy": _rate(exact_call_correct, total),
-                "parse_error_rate": _rate(parse_errors, total),
-                "tool_correct_count": tool_correct,
-                "required_args_correct_count": required_args_correct,
-                "exact_call_correct_count": exact_call_correct,
-                "parse_error_count": parse_errors,
-            }
-        )
-    best_variant = max(report_variants, key=lambda item: (item["exact_call_accuracy"], item["required_args_accuracy"], item["tool_name_accuracy"]))
-    report = {
-        "generated_at": now_iso(),
-        "source": batch.get("source", "fixture_predictions"),
-        "metric_definitions": {
-            "tool_name_accuracy": "Predicted tool name equals the expected tool name.",
-            "required_args_accuracy": "Predicted tool name is correct and all expected arguments match exactly.",
-            "exact_call_accuracy": "Predicted tool name is correct and predicted arguments exactly equal expected arguments.",
-            "parse_error_rate": "Prediction could not be normalized as an AIMessage/tool call.",
-        },
-        "summary": {
-            "variant_count": len(report_variants),
-            "case_count": len(cases),
-            "best_variant_id": best_variant["variant_id"],
-            "best_exact_call_accuracy": best_variant["exact_call_accuracy"],
-        },
-        "by_schema_variant": report_variants,
-        "case_results": case_results,
-    }
-    if output_dir:
-        write_json(report, output_dir / "schema_accuracy_report.json")
-    return report
-
-
-def build_tool_stats_report(log_records: list[dict], toolset: str | None = None, source: str = "current_run") -> dict:
-    if not isinstance(log_records, list):
-        raise ValueError("log_records must be a list")
-    buckets: dict[str, dict] = {}
-    overall_latencies = []
-    success_count = 0
-    error_count = 0
-    cache_enabled_count = 0
-    cache_hit_count = 0
-    recovered_count = 0
-    for record in log_records:
-        if not isinstance(record, dict):
-            continue
-        name = str(record.get("name") or "unknown")
-        status = record.get("status")
-        latency = record.get("latency_ms")
-        cache = record.get("cache") if isinstance(record.get("cache"), dict) else {}
-        recovery = record.get("recovery") if isinstance(record.get("recovery"), dict) else {}
-        bucket = buckets.setdefault(
-            name,
-            {
-                "tool": name,
-                "total_calls": 0,
-                "success_count": 0,
-                "error_count": 0,
-                "latencies": [],
-                "cache_enabled_count": 0,
-                "cache_hit_count": 0,
-                "recovered_count": 0,
-            },
-        )
-        bucket["total_calls"] += 1
-        if status == "success":
-            bucket["success_count"] += 1
-            success_count += 1
-        elif status == "error":
-            bucket["error_count"] += 1
-            error_count += 1
-        if isinstance(latency, (int, float)):
-            value = float(latency)
-            bucket["latencies"].append(value)
-            overall_latencies.append(value)
-        if cache.get("enabled") is True:
-            bucket["cache_enabled_count"] += 1
-            cache_enabled_count += 1
-        if cache.get("hit") is True:
-            bucket["cache_hit_count"] += 1
-            cache_hit_count += 1
-        if recovery.get("recovered") is True:
-            bucket["recovered_count"] += 1
-            recovered_count += 1
-    total_calls = success_count + error_count
-    by_tool = []
-    for name in sorted(buckets):
-        bucket = buckets[name]
-        latencies = bucket.pop("latencies")
-        total = bucket["total_calls"]
-        bucket.update(
-            {
-                "failure_rate": _rate(bucket["error_count"], total),
-                "avg_latency_ms": _average(latencies),
-                "min_latency_ms": round(min(latencies), 3) if latencies else 0.0,
-                "max_latency_ms": round(max(latencies), 3) if latencies else 0.0,
-                "cache_hit_rate": _rate(bucket["cache_hit_count"], bucket["cache_enabled_count"]),
-            }
-        )
-        by_tool.append(bucket)
-    return {
-        "generated_at": now_iso(),
-        "source": source,
-        "toolset": toolset,
-        "overall": {
-            "total_calls": total_calls,
-            "success_count": success_count,
-            "error_count": error_count,
-            "failure_rate": _rate(error_count, total_calls),
-            "avg_latency_ms": _average(overall_latencies),
-            "min_latency_ms": round(min(overall_latencies), 3) if overall_latencies else 0.0,
-            "max_latency_ms": round(max(overall_latencies), 3) if overall_latencies else 0.0,
-            "cache_enabled_count": cache_enabled_count,
-            "cache_hit_count": cache_hit_count,
-            "cache_hit_rate": _rate(cache_hit_count, cache_enabled_count),
-            "recovered_count": recovered_count,
-        },
-        "by_tool": by_tool,
-    }
-
+# The B3 personal scope keeps three advanced features only:
+# 1. infer tools_schema from Python function signatures,
+# 2. recover simple tool_call formatting/type errors,
+# 3. reuse cached tool_call results for identical name + args.
+# Batch statistics and schema-description accuracy experiments from the optional
+# advanced list are intentionally not exposed in this module.
 
 def _error_result(name: str, args: dict, exc: Exception, latency_ms: float = 0.0) -> dict:
     return make_skill_result(
@@ -709,33 +558,56 @@ def execute_tool_calls(
     enable_cache: bool = True,
     cache_dir: str | None = None,
 ) -> list[dict]:
+    '''
+        tool_calls        B4 生成的工具调用列表
+        tools_config      tools.yaml 路径
+        toolset           当前允许使用的工具集合
+        outdir            输出目录
+        enable_recovery   是否开启可恢复错误修复
+        enable_cache      是否开启缓存
+        cache_dir         自定义缓存目录
+    '''
+    # 读取tool.yaml配置和解析工具集合
     config_path, config = _load_tools_config(tools_config)
     selected, allowed_tools = _resolve_toolset(config, toolset)
+
     if not isinstance(tool_calls, list):
         raise ValueError("tool_calls must be a list")
+    # 从 tools.yaml 读取： settings: data_root: ../data 然后把它解析成绝对路径。
     data_root_setting = config.get("settings", {}).get("data_root", "../data")
     resolved_data_root = resolve_from_file(data_root_setting, config_path)
-    tool_messages = []
-    log_records = []
+
+    tool_messages = [] #  最终返回给 B1 的 ToolMessage 列表
+    log_records = [] # 写入 tool_call_log.jsonl 的日志记录
+
+    # 决定缓存目录
     output_dir = Path(outdir) if outdir else None
     cache_root = Path(cache_dir).resolve() if cache_dir else output_dir / "tool_cache" if output_dir else None
+
     for index, raw_call in enumerate(tool_calls):
+        # 设置开始时间、默认call、记录恢复情况、缓存情况
         start_time = perf_counter()
         call = {"id": f"call_{index + 1:03d}", "name": "unknown", "args": {}}
         recovery = {"attempted": False, "recovered": False, "actions": []}
         cache = {"enabled": False, "hit": False, "cache_key": None, "cache_path": None}
         try:
+            # 统一调用格式
             call = normalize_tool_call(raw_call, index)
+            # 判断原始参数是不是 JSON 字符串
             raw_args = (raw_call.get("function") or {}).get("arguments") if isinstance(raw_call, dict) and "function" in raw_call else raw_call.get("args") if isinstance(raw_call, dict) else None
+            # 如果normalize_tool_call() 已经把 JSON 字符串参数解析成 dict 了，记录一次恢复动作
             if isinstance(raw_args, str):
                 recovery = {
                     "attempted": True,
                     "recovered": True,
                     "actions": [{"action": "parse_args_json_string"}],
                 }
+            # 有当工具名在当前 toolset 中，才允许执行。
             name = call["name"]
             args = call["args"]
             definition = config["tools"].get(name) if name in allowed_tools else None
+
+            # 恢复工具名空格错误
             if definition is None and enable_recovery:
                 trimmed_name = name.strip() if isinstance(name, str) else name
                 if trimmed_name in allowed_tools and trimmed_name in config["tools"]:
@@ -744,16 +616,20 @@ def execute_tool_calls(
                     name = call["name"]
                     args = call["args"]
                     definition = config["tools"][name]
+
             if definition is None:
                 raise ValueError(f"tool is not available in {selected}: {name}")
             try:
+                # required 参数是否缺失，是否出现未知参数，参数类型是否正确，数组元素类型是否正确
                 _validate_args(args, definition)
             except Exception:
                 if not enable_recovery:
                     raise
+                # 尝试修复参数。
                 recovered_call, recovery = _recover_tool_call(raw_call, call, definition)
                 if not recovery["attempted"]:
                     raise
+                # 重新校验，如果恢复后的参数合法，就更新当前 call
                 _validate_args(recovered_call["args"], definition)
                 call = recovered_call
                 name = call["name"]
@@ -765,31 +641,38 @@ def execute_tool_calls(
                 path = _cache_path(cache_root, key)
                 cache.update({"enabled": True, "hit": False, "cache_key": key, "cache_path": str(path)})
                 cached = _read_cache(cache_root, key)
+                # 直接复用历史结果，不再调用真实工具函数。
                 if cached is not None:
                     result = dict(cached["skill_result"])
                     result["latency_ms"] = round((perf_counter() - start_time) * 1000, 3)
                     cache["hit"] = True
                 else:
                     cache["hit"] = False
+            # 调用真实 B2 Skill， 把 tool_call 参数复制成函数调用参数
             if not cache["hit"]:
                 function = _load_tool_function(definition)
                 kwargs = dict(args)
                 signature = inspect.signature(function)
+                # 注入内容
                 if "data_root" in signature.parameters:
                     kwargs["data_root"] = str(resolved_data_root)
                 if "output_dir" in signature.parameters:
                     kwargs["output_dir"] = str(output_dir) if output_dir else None
+                # 得到结果
                 output = function(**kwargs)
                 latency_ms = round((perf_counter() - start_time) * 1000, 3)
                 result = make_skill_result(name, "success", args, output, None, latency_ms)
+                # 写缓存
                 if cacheable and result["status"] == "success":
                     cache_path = _write_cache(cache_root, cache["cache_key"], name, args, result)
                     cache["cache_path"] = str(cache_path)
         except RuntimeError:
             raise
         except Exception as exc:
+            # 工具不存在、参数缺失、文件不存在，都可能被包装，B3 不会直接崩掉，而是把错误作为 ToolMessage 返回给 B1/B4。
             latency_ms = round((perf_counter() - start_time) * 1000, 3)
             result = _error_result(call["name"], call["args"], exc, latency_ms)
+        # 构造 ToolMessage
         content = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
         message = make_tool_message(call["id"], call["name"], content, result["status"])
         tool_messages.append(message)
@@ -811,8 +694,6 @@ def execute_tool_calls(
         write_json(tool_messages, output_dir / "tool_messages.json")
         for record in log_records:
             append_jsonl(record, output_dir / "tool_call_log.jsonl")
-        stats_report = build_tool_stats_report(log_records, selected, "current_execute_run")
-        write_json(stats_report, output_dir / "tool_stats_report.json")
     return tool_messages
 
 
@@ -825,13 +706,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--disable_recovery", action="store_true")
     parser.add_argument("--disable_cache", action="store_true")
     parser.add_argument("--cache_dir")
-    parser.add_argument("--stats_from")
-    parser.add_argument("--experiment_batch")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--export_schema", action="store_true")
     action.add_argument("--execute", action="store_true")
-    action.add_argument("--stats_report", action="store_true")
-    action.add_argument("--schema_experiment", action="store_true")
     parser.add_argument("--outdir", required=True)
     return parser
 
@@ -843,6 +720,7 @@ def main(argv: list[str] | None = None) -> int:
         outdir = resolve_cli_path(args.outdir)
         if args.export_schema:
             if not args.toolset:
+                # 加载tool.yaml为dict
                 _, config = _load_tools_config(config_path)
                 args.toolset = config.get("default_toolset")
                 # print(config, args.toolset)
@@ -853,8 +731,11 @@ def main(argv: list[str] | None = None) -> int:
         elif args.execute:
             if not args.tool_calls:
                 raise ValueError("--tool_calls is required with --execute")
+            # 读取 payload
             payload = read_json(resolve_cli_path(args.tool_calls))
+            # 如果输入文件是完整 AIMessage，就取里面的 tool_calls；如果输入文件本身就是列表，就直接用它。
             tool_calls = payload.get("tool_calls") if isinstance(payload, dict) else payload
+            # 调用执行
             execute_tool_calls(
                 tool_calls,
                 str(config_path),
@@ -865,23 +746,6 @@ def main(argv: list[str] | None = None) -> int:
                 str(resolve_cli_path(args.cache_dir)) if args.cache_dir else None,
             )
             print(outdir / "tool_messages.json")
-            print(outdir / "tool_stats_report.json")
-        elif args.stats_report:
-            log_path = resolve_cli_path(args.stats_from) if args.stats_from else outdir / "tool_call_log.jsonl"
-            records = _read_tool_call_log(log_path)
-            report = build_tool_stats_report(records, args.toolset, str(log_path))
-            write_json(report, outdir / "tool_stats_report.json")
-            print(outdir / "tool_stats_report.json")
-        else:
-            if not args.experiment_batch:
-                raise ValueError("--experiment_batch is required with --schema_experiment")
-            if not args.toolset:
-                _, config = _load_tools_config(config_path)
-                args.toolset = config.get("default_toolset")
-            tools_schema = get_tools_schema(str(config_path), args.toolset, None, args.schema_source)
-            batch = read_json(resolve_cli_path(args.experiment_batch))
-            build_schema_accuracy_report(batch, tools_schema, str(outdir))
-            print(outdir / "schema_accuracy_report.json")
         return 0
     except Exception as exc:
         print(f"fatal: {type(exc).__name__}: {exc}", file=sys.stderr)

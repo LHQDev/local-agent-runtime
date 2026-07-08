@@ -1,7 +1,0 @@
-{
-  "conversation_id": "conv_update_unrelated",
-  "save_type": "conversation",
-  "messages_path": "sample_update_unrelated_messages.json",
-  "trace_path": "sample_update_unrelated_trace.json",
-  "answer_path": "sample_update_unrelated_answer.md"
-}

@@ -1014,7 +1014,7 @@ def _compress_memory_document(config_path: str, title: str, memory_id: str, conv
             f"compression.max_doc_chars={cfg['max_doc_chars']}; increase max_doc_chars or tighten the LLM prompt"
         )
     report["saved_chars"] = len(markdown)
-    # markdown = _build_compressed_memory_markdown(title, memory_id, conversation_id, now, summary_payload, report)
+    markdown = _build_compressed_memory_markdown(title, memory_id, conversation_id, now, summary_payload, report)
     return markdown, report
 
 

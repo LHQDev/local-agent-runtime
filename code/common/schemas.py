@@ -87,6 +87,19 @@ def ensure_json_object(value: Any, label: str = "value") -> None:
 
 
 def normalize_tool_call(tool_call: dict[str, Any], index: int = 0) -> dict:
+    '''
+        把不同格式的 tool_call 统一成标准格式。
+        标准格式类似：
+
+        {
+            "id": "call_001",
+            "name": "file_reader",
+            "args": {
+                "path": "docs/agent_intro.txt",
+                "max_chars": 2000
+            }
+        }
+    '''
     if not isinstance(tool_call, dict):
         raise ValueError("tool call must be an object")
     if "function" in tool_call:
