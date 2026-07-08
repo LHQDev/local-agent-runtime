@@ -1,0 +1,12 @@
+{
+  "mem_conversation_webui_full_demo": {
+    "memory_id": "mem_conversation_webui_full_demo",
+    "memory_type": "conversation",
+    "title": "Conversation webui_full_demo",
+    "summary": "我是你的人工智能助手，一个本地工具使用代理。我可以帮助你读取文件、执行计算、搜索本地文件、分析表格、转换格式、读取文档、运行Python代码等。我基于你提供的信息和可用的工具来协助你完成任务。",
+    "path": "conversations/webui_full_demo.md",
+    "conversation_id": "webui_full_demo",
+    "created_at": "2026-07-08T21:12:37+08:00",
+    "updated_at": "2026-07-08T21:12:37+08:00"
+  }
+}

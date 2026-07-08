@@ -71,6 +71,9 @@ def _validate_runtime_input(payload: dict) -> dict:
         payload.setdefault("memory_top_k", 5)
         if not isinstance(payload["memory_top_k"], int) or isinstance(payload["memory_top_k"], bool) or payload["memory_top_k"] < 1:
             raise ValueError("memory_top_k must be a positive integer")
+        payload.setdefault("enable_plan", False)
+        if not isinstance(payload["enable_plan"], bool):
+            raise ValueError("enable_plan must be boolean")
 
     # 多轮对话的后续用户输入。
     turns = payload.setdefault("turns", [])
@@ -297,6 +300,9 @@ def _run_single_turn(
                     mode,
                     str(output_dir / "llm_calls"),
                     f"llm_call_{llm_calls:03d}",
+                    planning="plan_and_execute" if runtime.get("enable_plan") else "none",
+                    tools_config=str(tools_file) if tools_file else None,
+                    toolset=runtime.get("toolset"),
                 )
                 if not isinstance(llm_result, dict) or not isinstance(llm_result.get("ai_message"), dict):
                     raise ValueError("B4 result must contain an ai_message object")
