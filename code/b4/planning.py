@@ -31,6 +31,7 @@ from .generation import (
     _parse_plan_output,
     _prompt_json_generate,
     _prompt_json_generate_plan,
+    _strip_trailing_newlines,
     _task_name_from_tool,
 )
 
@@ -51,6 +52,193 @@ META_TASK_KEYWORDS = {
     "combine_results",
 }
 PSEUDO_MODEL_TOOLS = {"light_text_generation", "code_generation"}
+TEXT_FILE_EXTENSIONS = {".txt", ".md"}
+DOCUMENT_FILE_EXTENSIONS = {".pdf", ".docx", ".pptx"}
+TABLE_FILE_EXTENSIONS = {".csv", ".tsv"}
+
+
+def _norm_text(value: Any) -> str:
+    """Normalize small task/tool strings for lightweight routing."""
+    return str(value or "").strip().lower()
+
+
+def _task_search_text(task: dict) -> str:
+    args = task.get("args", {}) if isinstance(task.get("args"), dict) else {}
+    return " ".join(
+        part
+        for part in [
+            _norm_text(task.get("task")),
+            _norm_text(task.get("description")),
+            _norm_text(args.get("path")),
+            _norm_text(args.get("query")),
+            _norm_text(args.get("expression")),
+            _norm_text(args.get("target_format")),
+            _norm_text(args.get("code")),
+        ]
+        if part
+    )
+
+
+def _configured_tool_names(tools_config: str | Path | None, config_path: Path, toolset: str | None) -> list[str]:
+    """Return available B3 tool names for the selected toolset."""
+    config_file = Path(tools_config).resolve() if tools_config else _default_tools_config(config_path)
+    if not config_file.is_file():
+        return []
+    config = read_yaml(config_file)
+    if not isinstance(config, dict):
+        return []
+    toolsets = config.get("toolsets", {})
+    tools = config.get("tools", {})
+    if not isinstance(toolsets, dict) or not isinstance(tools, dict):
+        return []
+    selected_toolset = toolset or config.get("default_toolset")
+    names = toolsets.get(selected_toolset, [])
+    if not isinstance(names, list):
+        return []
+    return [str(name) for name in names if isinstance(name, str) and name in tools]
+
+
+def _score_tool_for_task(tool_name: str, task: dict, hinted_tools: list[str]) -> tuple[int, list[str]]:
+    """Score a B3 tool candidate against a planned task."""
+    score = 0
+    reasons: list[str] = []
+    text = _task_search_text(task)
+    args = task.get("args", {}) if isinstance(task.get("args"), dict) else {}
+    path = _norm_text(args.get("path"))
+    suffix = Path(path).suffix.lower() if path else ""
+
+    if tool_name in hinted_tools:
+        score += 25
+        reasons.append("planner hinted this tool")
+
+    keyword_rules = {
+        "calculator": ["calculate", "arithmetic", "expression", "compute", "计算", "算"],
+        "file_reader": ["read_local_file", "read file", "markdown", "txt", "读取"],
+        "document_reader": ["document", "pdf", "docx", "pptx", "文档"],
+        "local_file_search": ["search", "find", "query", "检索", "搜索", "查找"],
+        "table_analyzer": ["table", "csv", "tsv", "analyze_table", "statistics", "表格", "统计"],
+        "format_converter": ["convert", "markdown", "json", "format", "转换"],
+        "read_then_convert": ["read_then_convert", "read and convert", "读取并转换"],
+        "python_sandbox": ["python", "run code", "execute code", "运行代码"],
+        "python_unit_test_sandbox": ["unit test", "unit_test", "pytest", "测试"],
+        "web_search": ["web", "internet", "online", "联网"],
+    }
+    hits = [keyword for keyword in keyword_rules.get(tool_name, []) if keyword in text]
+    if hits:
+        score += 12 + min(len(hits), 3) * 4
+        reasons.append(f"matched task keywords: {', '.join(hits[:3])}")
+
+    if tool_name == "calculator" and isinstance(args.get("expression"), str):
+        score += 35
+        reasons.append("has arithmetic expression")
+    elif tool_name == "local_file_search" and isinstance(args.get("query"), str):
+        score += 35
+        reasons.append("has search query")
+    elif tool_name == "format_converter" and isinstance(args.get("target_format"), str) and isinstance(args.get("text"), str):
+        score += 35
+        reasons.append("has text and target format")
+    elif tool_name == "read_then_convert" and path and isinstance(args.get("target_format"), str):
+        score += 35
+        reasons.append("has path and target format")
+    elif tool_name == "python_sandbox" and isinstance(args.get("code"), str):
+        score += 25
+        reasons.append("has code snippet")
+    elif tool_name == "python_unit_test_sandbox" and isinstance(args.get("code"), str) and isinstance(args.get("tests"), list):
+        score += 40
+        reasons.append("has code and tests")
+
+    if path:
+        if tool_name == "file_reader":
+            if suffix in TEXT_FILE_EXTENSIONS:
+                score += 40
+                reasons.append(f"text file extension {suffix}")
+            elif suffix in DOCUMENT_FILE_EXTENSIONS | TABLE_FILE_EXTENSIONS:
+                score -= 30
+                reasons.append(f"file_reader does not fit {suffix}")
+        elif tool_name == "document_reader":
+            if suffix in DOCUMENT_FILE_EXTENSIONS:
+                score += 45
+                reasons.append(f"document extension {suffix}")
+            elif suffix in TEXT_FILE_EXTENSIONS | TABLE_FILE_EXTENSIONS:
+                score -= 25
+                reasons.append(f"document_reader does not fit {suffix}")
+        elif tool_name == "table_analyzer":
+            if suffix in TABLE_FILE_EXTENSIONS:
+                score += 45
+                reasons.append(f"table extension {suffix}")
+            elif suffix in TEXT_FILE_EXTENSIONS | DOCUMENT_FILE_EXTENSIONS:
+                score -= 25
+                reasons.append(f"table_analyzer does not fit {suffix}")
+
+    required_args = {
+        "calculator": ["expression"],
+        "file_reader": ["path"],
+        "document_reader": ["path"],
+        "local_file_search": ["query"],
+        "table_analyzer": ["path"],
+        "format_converter": ["text", "target_format"],
+        "read_then_convert": ["path", "target_format"],
+        "python_sandbox": ["code"],
+        "python_unit_test_sandbox": ["code", "tests"],
+        "web_search": ["query"],
+    }
+    missing = [name for name in required_args.get(tool_name, []) if name not in args]
+    if missing:
+        score -= 20 * len(missing)
+        reasons.append(f"missing required args: {', '.join(missing)}")
+
+    return score, reasons
+
+
+def _rank_tool_candidates(task: dict, available_tools: list[str]) -> list[dict]:
+    hinted_tools = [
+        tool
+        for tool in task.get("task_tools", [])
+        if isinstance(tool, str) and tool.strip() and tool not in PSEUDO_MODEL_TOOLS
+    ]
+    candidate_names = list(dict.fromkeys(hinted_tools + available_tools))
+    ranked = []
+    for tool_name in candidate_names:
+        if tool_name not in available_tools:
+            ranked.append(
+                {
+                    "name": tool_name,
+                    "score": -100,
+                    "reasons": ["tool is not available in selected toolset"],
+                    "available": False,
+                }
+            )
+            continue
+        score, reasons = _score_tool_for_task(tool_name, task, hinted_tools)
+        ranked.append({"name": tool_name, "score": score, "reasons": reasons, "available": True})
+    return sorted(ranked, key=lambda item: item["score"], reverse=True)
+
+
+def _rank_model_candidates(task: dict, expert_models: dict) -> list[dict]:
+    ranked = []
+    for model_key, entry in expert_models.items():
+        if not isinstance(entry, dict):
+            continue
+        model_id = str(entry.get("model_id", model_key))
+        if not _task_matches_model(task, entry):
+            continue
+        role = str(entry.get("role", ""))
+        score = 35
+        task_types = [str(item).lower() for item in entry.get("task_types", []) if isinstance(item, str)]
+        task_name = _norm_text(task.get("task"))
+        if task_name in task_types:
+            score += 20
+        if role:
+            score += 5
+        ranked.append(
+            {
+                "name": model_id,
+                "score": score,
+                "role": role,
+                "reasons": [f"matched expert role/task types for `{task.get('task')}`"],
+            }
+        )
+    return sorted(ranked, key=lambda item: item["score"], reverse=True)
 
 
 # ---------------------------------------------------------------------------
@@ -84,15 +272,21 @@ def _task_matches_model(task: dict, model_entry: dict) -> bool:
     return any(tool in task_types for tool in task_tools)
 
 
-def _select_resources_for_plan(plan: dict, config_path: Path) -> dict:
+def _select_resources_for_plan(
+    plan: dict,
+    config_path: Path,
+    tools_config: str | Path | None = None,
+    toolset: str | None = None,
+) -> dict:
     """为 plan 中的每个 task 填充 selected_tool / selected_model。
 
-    目前规则很保守：
-    - task_tools 中有真实 B3 工具：选择 selected_tool，交给 B3 执行
-    - task_tools 为空：根据抽象 task 名称选择专家模型
-    - light_text_generation / code_generation 这类旧伪工具会被忽略
+    资源选择采用轻量打分：
+    - planner 给出的 task_tools 只是提示，不再无条件选择第一个
+    - 根据任务名、参数、文件后缀和必填参数完整度选择真实 B3 工具
+    - 没有合适工具时，再按抽象 task 名称匹配专家模型
     """
     expert_models = _load_expert_models(config_path)
+    available_tools = _configured_tool_names(tools_config, config_path, toolset)
     selected_plan = deepcopy(plan)
     tasks = selected_plan.get("tasks", [])
     if not isinstance(tasks, list):
@@ -109,33 +303,36 @@ def _select_resources_for_plan(plan: dict, config_path: Path) -> dict:
             for tool in task_tools
             if isinstance(tool, str) and tool.strip() and tool not in PSEUDO_MODEL_TOOLS
         ]
-        selected_tool = task_tools[0] if task_tools else None
-        candidate_models = []
-        if not selected_tool:
-            candidate_models = [
-                str(entry.get("model_id", model_key))
-                for model_key, entry in expert_models.items()
-                if isinstance(entry, dict) and _task_matches_model(task, entry)
-            ]
+        tool_candidates = _rank_tool_candidates({**task, "task_tools": task_tools}, available_tools)
+        viable_tools = [item for item in tool_candidates if item["available"] and item["score"] > 0]
+        selected_tool = viable_tools[0]["name"] if viable_tools else None
+        model_candidates = [] if selected_tool else _rank_model_candidates(task, expert_models)
+        candidate_models = [item["name"] for item in model_candidates]
         selected_model = candidate_models[0] if candidate_models else None
         task["task_tools"] = task_tools
         task["selected_tool"] = selected_tool
-        task["candidate_models"] = candidate_models
         task["selected_model"] = selected_model
+        task["candidate_tools"] = tool_candidates[:5]
+        task["candidate_models"] = candidate_models
+        task["candidate_model_rankings"] = model_candidates[:5]
         if selected_model:
             task["selection_reason"] = (
-                f"Rule-based selection matched abstract task `{task.get('task')}` "
+                f"Ranked resource selection matched abstract task `{task.get('task')}` "
                 f"to expert model `{selected_model}`."
             )
         elif selected_tool:
+            top = viable_tools[0]
             task["selection_reason"] = (
-                f"Rule-based selection chose tool `{selected_tool}`; no expert model is required or matched."
+                f"Ranked resource selection chose tool `{selected_tool}` "
+                f"with score {top['score']}."
             )
         else:
             task["selection_reason"] = "No candidate tool or expert model was available for this task."
     selected_plan["resource_selection"] = {
-        "source": "rule_based",
+        "source": "ranked_rule_based",
         "expert_model_count": len(expert_models),
+        "available_tool_count": len(available_tools),
+        "toolset": toolset,
         "selected_task_count": len(tasks),
     }
     return selected_plan
@@ -655,6 +852,7 @@ def _generate_plan(
         return plan, raw_text, None
     if mode == "prompt_json":
         raw_text = _prompt_json_generate_plan(config_path, config, messages, tools_schema)
+        raw_text = _strip_trailing_newlines(raw_text)
         try:
             plan = _parse_plan_output(raw_text)
             plan = _normalize_plan(plan)
@@ -713,6 +911,7 @@ def _synthesize_final_ai_message(
             [],
             schema_passing,
         )
+        raw_text = _strip_trailing_newlines(raw_text)
         parsed_candidate, ai_message = _parse_model_output(raw_text)
         if ai_message.get("tool_calls"):
             raise ValueError("final synthesis must not request additional tool calls")

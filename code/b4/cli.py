@@ -25,6 +25,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mode", choices=["mock", "prompt_json"])
     parser.add_argument("--planning", choices=["none", "plan_and_execute"])
     parser.add_argument("--schema_passing", choices=sorted(SCHEMA_PASSING_MODES))
+    parser.add_argument("--tools_config")
+    parser.add_argument("--toolset")
     parser.add_argument("--compare_schema_passing", action="store_true")
     parser.add_argument("--schema_passing_batch_eval")
     parser.add_argument("--batch_eval")
@@ -85,6 +87,8 @@ def main(argv: list[str] | None = None) -> int:
                 str(outdir),
                 planning=args.planning or "none",
                 schema_passing=args.schema_passing or "prompt_injection",
+                tools_config=str(resolve_cli_path(args.tools_config)) if args.tools_config else None,
+                toolset=args.toolset,
             )
             print(outdir / "ai_message.json")
         return 0

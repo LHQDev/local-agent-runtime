@@ -56,6 +56,7 @@ from b4.generation import (
     _schema_passing_artifact_path,
     _schema_text_chars,
     _shorten_text,
+    _strip_trailing_newlines,
     _task_name_from_tool,
     _tool_names_from_schema,
 )

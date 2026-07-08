@@ -109,6 +109,11 @@ def _shorten_text(text: str, max_chars: int = 180) -> str:
     return normalized[: max_chars - 3] + "..."
 
 
+def _strip_trailing_newlines(raw_text: str) -> str:
+    """Remove newline characters that small models sometimes append after JSON."""
+    return raw_text.rstrip("\r\n")
+
+
 def _ensure_unique_tool_call_ids(tool_calls: list[dict]) -> None:
     ids = [call.get("id") for call in tool_calls]
     if len(ids) != len(set(ids)):
@@ -425,6 +430,7 @@ def _parse_model_output(raw_text: str) -> tuple[dict, dict]:
 
     正常路径是直接 json.loads；后面几个 fallback 是为了兼容小模型常见的格式漂移。
     """
+    raw_text = _strip_trailing_newlines(raw_text)
     try:
         candidate = json.loads(raw_text.strip())
     except json.JSONDecodeError as exc:
@@ -448,6 +454,7 @@ def _parse_plan_output(raw_text: str) -> dict:
     - 新格式：显式 tasks 数组
     - 旧格式：只有 steps/tool_names，由本函数补成 tasks
     """
+    raw_text = _strip_trailing_newlines(raw_text)
     candidate = json.loads(raw_text.strip())
     if not isinstance(candidate, dict):
         raise ValueError("plan output JSON must be an object")

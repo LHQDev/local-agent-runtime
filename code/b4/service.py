@@ -31,6 +31,7 @@ from .generation import (
     _prompt_json_generate,
     _schema_passing_artifact_path,
     _schema_text_chars,
+    _strip_trailing_newlines,
     _tool_names_from_schema,
 )
 from .planning import (
@@ -83,12 +84,12 @@ def generate_ai_message(
     # 先让 B4 生成计划，再选择资源，然后执行任务，最后把任务结果合成最终回答。
     if planning == "plan_and_execute":
         plan, plan_raw_text, plan_error = _generate_plan(config_path, config, messages, tools_schema, mode)
-        plan = _select_resources_for_plan(plan, config_path)
         execution_dir = Path(artifact_dir or "plan_execution")
         if artifact_stem:
             execution_dir = execution_dir / f"{artifact_stem}_plan_execution"
         resolved_tools_config = Path(tools_config).resolve() if tools_config else _default_tools_config(config_path)
         resolved_expert_config = Path(expert_config_path).resolve() if expert_config_path else config_path.parent / "expert_models.yaml"
+        plan = _select_resources_for_plan(plan, config_path, resolved_tools_config, toolset)
         execution_config = config.get("plan_execution", {})
         if not isinstance(execution_config, dict):
             execution_config = {}
@@ -168,6 +169,7 @@ def generate_ai_message(
             tools_schema,
             schema_passing,
         )
+        raw_text = _strip_trailing_newlines(raw_text)
         try:
             parsed_candidate, ai_message = _parse_model_output(raw_text)
             status = "success"

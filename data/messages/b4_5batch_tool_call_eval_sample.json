@@ -80,24 +80,24 @@
     },
     {
       "id": "read_specific_document",
-      "user": "Read the local file docs/agent_intro.txt before summarizing it.",
+      "user": "Read the local file b4_file/agent_intro.txt before summarizing it.",
       "expected_tool_calls": [
         {
           "name": "file_reader",
           "args": {
-            "path": "docs/agent_intro.txt"
+            "path": "b4_file/agent_intro.txt"
           }
         }
       ]
     },
     {
       "id": "read_markdown_notes",
-      "user": "Read the local markdown file docs/plan_notes.md before summarizing it.",
+      "user": "Read the local markdown file b4_file/plan_notes.md before summarizing it.",
       "expected_tool_calls": [
         {
           "name": "file_reader",
           "args": {
-            "path": "docs/plan_notes.md"
+            "path": "b4_file/agent_intro.txt"
           }
         }
       ]
@@ -140,24 +140,24 @@
     },
     {
       "id": "analyze_results_table",
-      "user": "Analyze the CSV file tables/results.csv and include numeric statistics.",
+      "user": "Analyze the CSV file b4_file/results.csv and include numeric statistics.",
       "expected_tool_calls": [
         {
           "name": "table_analyzer",
           "args": {
-            "path": "tables/results.csv"
+            "path": "b4_file/results.csv"
           }
         }
       ]
     },
     {
       "id": "analyze_metrics_table",
-      "user": "Analyze tables/metrics.csv and include numeric statistics if possible.",
+      "user": "Analyze b4_file/data.csv and include numeric statistics if possible.",
       "expected_tool_calls": [
         {
           "name": "table_analyzer",
           "args": {
-            "path": "tables/metrics.csv"
+            "path": "b4_file/data.csv"
           }
         }
       ]
@@ -188,12 +188,12 @@
     },
     {
       "id": "read_then_convert_document",
-      "user": "Read docs/agent_intro.txt, convert it to markdown, and write the converted content to a file.",
+      "user": "Read b4_file/agent_intro.txt, convert it to markdown, and write the converted content to a file.",
       "expected_tool_calls": [
         {
           "name": "read_then_convert",
           "args": {
-            "path": "docs/agent_intro.txt",
+            "path": "b4_file/agent_intro.txt",
             "target_format": "markdown"
           }
         }
@@ -233,12 +233,12 @@
     },
     {
       "id": "read_and_calculate",
-      "user": "Read docs/agent_intro.txt and calculate 144 / 12. Use both results later.",
+      "user": "Read b4_file/agent_intro.txt and calculate 144 / 12. Use both results later.",
       "expected_tool_calls": [
         {
           "name": "file_reader",
           "args": {
-            "path": "docs/agent_intro.txt"
+            "path": "b4_file/agent_intro.txt"
           }
         },
         {
