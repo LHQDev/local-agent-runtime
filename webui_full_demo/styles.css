@@ -101,6 +101,17 @@ h2 { font-size: 18px; letter-spacing: 0; }
   grid-template-columns: 1fr 1fr;
   gap: 10px;
 }
+.inline-control {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 58px;
+  gap: 8px;
+}
+.inline-control button {
+  padding: 0 8px;
+  color: var(--teal);
+  font-size: 12px;
+  font-weight: 850;
+}
 .switches {
   display: grid;
   gap: 8px;

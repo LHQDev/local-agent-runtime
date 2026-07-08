@@ -165,10 +165,34 @@ def _ensure_memory_root(root: Path) -> None:
         write_json({}, index_path)
 
 
+def _normalize_memory_ids(memory_ids: list[str], memory_root: Path) -> list[str]:
+    index_path = memory_root / "memory_index.json"
+    try:
+        index = read_json(index_path)
+    except Exception:
+        index = {}
+    if not isinstance(index, dict):
+        index = {}
+    normalized = []
+    for raw_id in memory_ids:
+        memory_id = str(raw_id).strip()
+        if not memory_id:
+            continue
+        candidates = [
+            memory_id,
+            f"mem_conversation_{memory_id}",
+            f"mem_global_{memory_id}",
+        ]
+        resolved = next((item for item in candidates if item in index), memory_id)
+        normalized.append(resolved)
+    return list(dict.fromkeys(normalized))
+
+
 def _materialize_memory_config(options: dict, outdir: Path) -> tuple[Path, Path]:
     memory_root = _resolve_memory_root(options)
     _ensure_memory_root(memory_root)
-    base = read_yaml(PROJECT_ROOT / "configs" / "memory.yaml")
+    base_config_path = PROJECT_ROOT / "configs" / "memory.yaml"
+    base = read_yaml(base_config_path)
     memory_config = dict(base.get("memory", {}) if isinstance(base, dict) else {})
     memory_config.update(
         {
@@ -178,6 +202,15 @@ def _materialize_memory_config(options: dict, outdir: Path) -> tuple[Path, Path]
             "index_path": "memory_index.json",
         }
     )
+    vector_config = dict(memory_config.get("vector_retrieval", {}) if isinstance(memory_config.get("vector_retrieval"), dict) else {})
+    cache_dir = vector_config.get("cache_dir")
+    if isinstance(cache_dir, str) and cache_dir.strip():
+        cache_path = Path(cache_dir)
+        if not cache_path.is_absolute():
+            cache_path = (base_config_path.parent / cache_path).resolve()
+        vector_config["cache_dir"] = str(cache_path)
+    if vector_config:
+        memory_config["vector_retrieval"] = vector_config
     compression = dict(memory_config.get("compression", {}) if isinstance(memory_config.get("compression"), dict) else {})
     compression["enabled"] = False
     compression["method"] = "none"
@@ -209,16 +242,16 @@ def _build_runtime_payload(payload: dict, outdir: Path) -> dict:
     user_inputs = _extract_user_inputs(payload.get("messages") or [], str(payload.get("user_input", "")))
     conversation_id = _safe_id(str(payload.get("conversation_id") or f"webui_{now_iso()}"))
     memory_mode = str(options.get("memory_mode") or "off")
-    if memory_mode not in {"off", "manual", "keyword", "vector", "global"}:
-        raise ValueError("memory_mode must be off, manual, keyword, vector, or global")
+    if memory_mode not in {"off", "manual", "keyword", "vector"}:
+        raise ValueError("memory_mode must be off, manual, keyword, or vector")
     selected_memory_ids = options.get("selected_memory_ids") or []
     if isinstance(selected_memory_ids, str):
-        selected_memory_ids = [item.strip() for item in selected_memory_ids.split(",") if item.strip()]
+        selected_memory_ids = [item.strip() for item in re.split(r"[,，\s]+", selected_memory_ids) if item.strip()]
     if not isinstance(selected_memory_ids, list) or not all(isinstance(item, str) for item in selected_memory_ids):
         raise ValueError("selected_memory_ids must be a string array")
 
-    use_global_memory = memory_mode == "global" or bool(options.get("use_global_memory"))
-    memory_retrieval_mode = "manual" if memory_mode in {"off", "manual", "global"} else memory_mode
+    use_global_memory = bool(options.get("use_global_memory"))
+    memory_retrieval_mode = "manual" if memory_mode in {"off", "manual"} else memory_mode
     if memory_mode == "off":
         selected_memory_ids = []
         use_global_memory = False
@@ -315,6 +348,7 @@ def _run_chat(payload: dict) -> dict:
     runtime = _build_runtime_payload(payload, outdir)
     runtime["_webui_llm_mode"] = str((payload.get("options") or {}).get("llm_mode") or "mock")
     memory_config_path, memory_root = _materialize_memory_config(payload.get("options") or {}, outdir)
+    runtime["selected_memory_ids"] = _normalize_memory_ids(runtime.get("selected_memory_ids", []), memory_root)
     runtime["_webui_memory_folder"] = memory_root.name
     write_json({key: value for key, value in runtime.items() if not key.startswith("_")}, outdir / "runtime_input.json")
     result = run_agent(
@@ -431,6 +465,7 @@ class FullDemoWebUIHandler(BaseHTTPRequestHandler):
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store, max-age=0")
         self.end_headers()
         self.wfile.write(body)
 

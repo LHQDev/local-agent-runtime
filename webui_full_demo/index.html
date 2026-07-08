@@ -45,13 +45,16 @@
           </label>
           <label class="switch-row">
             <input id="useGlobalMemory" type="checkbox" />
-            <span>包含全局记忆</span>
+            <span>本次查询包含 Global</span>
           </label>
         </section>
 
         <section class="control-group">
           <label for="memoryRoot">Memory Folder</label>
-          <select id="memoryRoot"></select>
+          <div class="inline-control">
+            <select id="memoryRoot"></select>
+            <button id="refreshMemoryRootsBtn" type="button">刷新</button>
+          </div>
         </section>
 
         <section id="newMemoryRootGroup" class="control-group" hidden>
@@ -66,7 +69,6 @@
             <option value="manual">manual</option>
             <option value="keyword">keyword</option>
             <option value="vector">vector</option>
-            <option value="global">global</option>
           </select>
         </section>
 
@@ -82,8 +84,8 @@
         </section>
 
         <section class="control-group">
-          <label for="selectedMemory">Memory IDs</label>
-          <input id="selectedMemory" type="text" placeholder="mem_conversation_conv_000" />
+          <label for="selectedMemory">Memory IDs（manual 可填）</label>
+          <input id="selectedMemory" type="text" placeholder="mem_football_worldcup_goalkeeper, mem_xxx" />
         </section>
 
         <section class="control-group">

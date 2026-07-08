@@ -12,6 +12,7 @@ const el = {
   enablePlan: document.querySelector("#enablePlan"),
   useGlobalMemory: document.querySelector("#useGlobalMemory"),
   memoryRoot: document.querySelector("#memoryRoot"),
+  refreshMemoryRootsBtn: document.querySelector("#refreshMemoryRootsBtn"),
   newMemoryRootGroup: document.querySelector("#newMemoryRootGroup"),
   newMemoryRoot: document.querySelector("#newMemoryRoot"),
   memoryMode: document.querySelector("#memoryMode"),
@@ -51,6 +52,32 @@ async function fetchJson(url, options) {
     throw new Error(payload?.error?.message || `HTTP ${response.status}`);
   }
   return payload;
+}
+
+function renderMemoryRootOptions(memoryRoots, preferredValue) {
+  const current = preferredValue || el.memoryRoot.value;
+  el.memoryRoot.innerHTML = "";
+  for (const root of memoryRoots || []) {
+    const option = document.createElement("option");
+    option.value = root.name;
+    option.textContent = root.name;
+    el.memoryRoot.appendChild(option);
+  }
+  const newOption = document.createElement("option");
+  newOption.value = "__new__";
+  newOption.textContent = "新建 memory 文件夹";
+  el.memoryRoot.appendChild(newOption);
+  if (current && [...el.memoryRoot.options].some((item) => item.value === current)) {
+    el.memoryRoot.value = current;
+  }
+  el.newMemoryRootGroup.hidden = el.memoryRoot.value !== "__new__";
+}
+
+async function refreshMemoryRoots(preferredValue) {
+  const config = await fetchJson("/api/config");
+  renderMemoryRootOptions(config.memory_roots || [], preferredValue);
+  if (config.history) renderHistory(config.history || []);
+  return config;
 }
 
 function getOptions() {
@@ -209,6 +236,9 @@ async function sendMessage(event) {
     });
     state.lastPayload = payload;
     state.messages.push({role: "assistant", content: payload.assistant_message || ""});
+    if (payload.summary?.memory_folder) {
+      await refreshMemoryRoots(payload.summary.memory_folder);
+    }
     updateTopStatus(payload);
     renderHistory(payload.history || []);
     renderChat();
@@ -243,25 +273,11 @@ async function clearHistory() {
 async function init() {
   const config = await fetchJson("/api/config");
   const defaults = config.defaults || {};
-  const memoryRoots = config.memory_roots || [];
   el.conversationId.value = defaults.conversation_id || "webui_full_demo";
   el.llmMode.value = defaults.llm_mode || "mock";
   el.toolset.value = defaults.toolset || "basic_tools";
   el.memoryMode.value = defaults.memory_mode || "off";
-  el.memoryRoot.innerHTML = "";
-  for (const root of memoryRoots) {
-    const option = document.createElement("option");
-    option.value = root.name;
-    option.textContent = root.name;
-    el.memoryRoot.appendChild(option);
-  }
-  const newOption = document.createElement("option");
-  newOption.value = "__new__";
-  newOption.textContent = "新建 memory 文件夹";
-  el.memoryRoot.appendChild(newOption);
-  if (defaults.memory_root && [...el.memoryRoot.options].some((item) => item.value === defaults.memory_root)) {
-    el.memoryRoot.value = defaults.memory_root;
-  }
+  renderMemoryRootOptions(config.memory_roots || [], defaults.memory_root);
   el.memoryTopK.value = defaults.memory_top_k || 3;
   el.maxTurns.value = defaults.max_turns || 3;
   el.enablePlan.checked = Boolean(defaults.enable_plan);
@@ -273,6 +289,7 @@ async function init() {
   el.chatForm.addEventListener("submit", sendMessage);
   el.newChatBtn.addEventListener("click", newChat);
   el.clearHistoryBtn.addEventListener("click", clearHistory);
+  el.refreshMemoryRootsBtn.addEventListener("click", () => refreshMemoryRoots());
   el.memoryRoot.addEventListener("change", () => {
     el.newMemoryRootGroup.hidden = el.memoryRoot.value !== "__new__";
     if (el.memoryRoot.value === "__new__" && !el.newMemoryRoot.value) {

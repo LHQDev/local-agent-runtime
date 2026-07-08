@@ -1,0 +1,12 @@
+{
+  "mem_conversation_wws1": {
+    "memory_id": "mem_conversation_wws1",
+    "memory_type": "conversation",
+    "title": "Conversation wws1",
+    "summary": "中国东北大学是一所位于中国辽宁省沈阳市的综合性大学，是东北地区最早建立的高等学府之一。该校历史悠久，前身可追溯至1923年创办的东北大学，是中国首批重点建设的高水平大学之一。东北大学在工程、管理、人文社科等领域具有较强实力，是国家“双一流”建设高校，也是985工程和211工程重点建设大学。学校以工科见长，尤其在机械、材料、自动化等学科方面享有盛誉。",
+    "path": "conversations/wws1.md",
+    "conversation_id": "wws1",
+    "created_at": "2026-07-08T23:23:06+08:00",
+    "updated_at": "2026-07-08T23:28:11+08:00"
+  }
+}
