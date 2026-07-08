@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+import re
 import sys
 from copy import deepcopy
 from pathlib import Path
@@ -80,6 +82,9 @@ def _validate_runtime_input(payload: dict) -> dict:
         payload.setdefault("memory_top_k", 5)
         if not isinstance(payload["memory_top_k"], int) or isinstance(payload["memory_top_k"], bool) or payload["memory_top_k"] < 1:
             raise ValueError("memory_top_k must be a positive integer")
+        payload.setdefault("enable_plan", False)
+        if not isinstance(payload["enable_plan"], bool):
+            raise ValueError("enable_plan must be boolean")
 
     # 多轮对话的后续用户输入。
     turns = payload.setdefault("turns", [])
@@ -117,14 +122,51 @@ def _validate_runtime_input(payload: dict) -> dict:
 
     return payload
 
+def _extract_memory_answer(content: str, max_chars: int = 500) -> str:
+    match = re.search(r"## Final Answer\s*\n\s*(.*?)(?=\n## |\Z)", content, re.S)
+    text = match.group(1).strip() if match else content.strip()
+    text = re.sub(r"```.*?```", "", text, flags=re.S).strip()
+    return text[:max_chars].strip()
+
+
+def _extract_memory_user_facts(content: str, max_items: int = 4, max_chars: int = 160) -> list[str]:
+    match = re.search(r"## Messages\s*\n\s*```json\s*\n(.*?)\n```", content, re.S)
+    if not match:
+        return []
+    try:
+        messages = json.loads(match.group(1))
+    except Exception:
+        return []
+    facts = []
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        item = str(message.get("content", "")).strip()
+        if not item:
+            continue
+        facts.append(item[:max_chars])
+        if len(facts) >= max_items:
+            break
+    return facts
+
+
 # 把 B5 选中的记忆拼进 SystemMessage，便于模型在回答时引用。
 def _memory_context(selected_memory: dict) -> str:
     sections = []
     for document in selected_memory.get("selected_memory_docs", []):
-        sections.append(
-            f'<memory id="{document["memory_id"]}" type="{document["memory_type"]}">\n'
-            f'{document["content"].strip()}\n</memory>'
-        )
+        content = str(document.get("content", ""))
+        answer = _extract_memory_answer(content)
+        user_facts = _extract_memory_user_facts(content)
+        lines = [
+            f'<memory id="{document["memory_id"]}" type="{document["memory_type"]}">',
+            f'title: {document.get("title", document["memory_id"])}',
+        ]
+        if answer:
+            lines.append(f'final_answer: {answer}')
+        for fact in user_facts:
+            lines.append(f'user_fact: {fact}')
+        lines.append("</memory>")
+        sections.append("\n".join(lines))
     return "\n\n".join(sections)
 
 #从 model.yaml 读默认推理模式
@@ -309,6 +351,9 @@ def _run_single_turn(
                     mode,
                     str(output_dir / "llm_calls"),
                     f"llm_call_{llm_calls:03d}",
+                    planning="plan_and_execute" if runtime.get("enable_plan") else "none",
+                    tools_config=str(tools_file) if tools_file else None,
+                    toolset=runtime.get("toolset"),
                 )
                 if not isinstance(llm_result, dict) or not isinstance(llm_result.get("ai_message"), dict):
                     raise ValueError("B4 result must contain an ai_message object")

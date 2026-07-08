@@ -6,6 +6,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 import jieba
 
@@ -788,15 +789,106 @@ def _extract_llm_summary_fields(raw_text: str) -> dict | None:
     }
 
 
+_B5_MODEL_CACHE: dict[tuple[str, ...], tuple[Any, Any]] = {}
+
+
+def _load_b5_model_config(model_config: str | Path) -> tuple[Path, dict]:
+    path = Path(model_config).resolve()
+    config = read_yaml(path)
+    if not isinstance(config, dict):
+        raise ValueError("model.yaml must contain an object")
+    return path, config
+
+
+def _b5_dtype_value(torch_module: Any, configured: str) -> Any:
+    if configured == "auto":
+        return "auto"
+    mapping = {
+        "bfloat16": torch_module.bfloat16,
+        "float16": torch_module.float16,
+        "float32": torch_module.float32,
+    }
+    if configured not in mapping:
+        raise ValueError(f"unsupported torch_dtype: {configured}")
+    return mapping[configured]
+
+
+def _b5_model_cache_key(
+    model_path: Path,
+    tokenizer_path: Path,
+    local_only: bool,
+    trust_remote_code: bool,
+    dtype: Any,
+    device_map: Any,
+    max_memory: Any,
+) -> tuple[str, ...]:
+    try:
+        device_map_key = json.dumps(device_map, sort_keys=True, separators=(",", ":"))
+    except TypeError:
+        device_map_key = repr(device_map)
+    try:
+        max_memory_key = json.dumps(max_memory, sort_keys=True, separators=(",", ":"))
+    except TypeError:
+        max_memory_key = repr(max_memory)
+    return (
+        str(model_path),
+        str(tokenizer_path),
+        str(local_only),
+        str(trust_remote_code),
+        str(dtype),
+        device_map_key,
+        max_memory_key,
+    )
+
+
+def _load_b5_model_bundle(
+    auto_model: Any,
+    auto_tokenizer: Any,
+    model_path: Path,
+    tokenizer_path: Path,
+    local_only: bool,
+    trust_remote_code: bool,
+    dtype: Any,
+    device_map: Any,
+    max_memory: Any,
+) -> tuple[Any, Any]:
+    cache_key = _b5_model_cache_key(
+        model_path, tokenizer_path, local_only, trust_remote_code, dtype, device_map, max_memory
+    )
+    cached = _B5_MODEL_CACHE.get(cache_key)
+    if cached is not None:
+        print("b5_model_cache=hit", file=sys.stderr, flush=True)
+        return cached
+
+    print("b5_model_cache=miss", file=sys.stderr, flush=True)
+    tokenizer = auto_tokenizer.from_pretrained(
+        str(tokenizer_path),
+        local_files_only=local_only,
+        trust_remote_code=trust_remote_code,
+    )
+    model_kwargs = {
+        "local_files_only": local_only,
+        "trust_remote_code": trust_remote_code,
+        "device_map": device_map,
+        "max_memory": max_memory,
+    }
+    if dtype != "auto":
+        model_kwargs["torch_dtype"] = dtype
+    else:
+        model_kwargs["torch_dtype"] = "auto"
+    model = auto_model.from_pretrained(str(model_path), **model_kwargs)
+    _B5_MODEL_CACHE[cache_key] = (tokenizer, model)
+    return tokenizer, model
+
+
 def _summarize_with_llm(model_config: str, answer: str, messages: list[dict], trace: dict, outdir: str | None, max_input_chars: int, max_new_tokens: int) -> dict:
     try:
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer
-        from b4_local_agent_llm import _dtype_value, _load_model_bundle, _load_model_config
     except ImportError as exc:
-        raise RuntimeError("LLM compression requires transformers, torch, and b4_local_agent_llm") from exc
+        raise RuntimeError("LLM compression requires transformers and torch") from exc
     # 取模型配置文件
-    config_path, config = _load_model_config(model_config)
+    config_path, config = _load_b5_model_config(model_config)
     model_config_data = config.get("model", {})
     # 配置压缩后最大长度
     generation_config = dict(config.get("generation", {}))
@@ -809,9 +901,9 @@ def _summarize_with_llm(model_config: str, answer: str, messages: list[dict], tr
     # 解析为绝对路径
     model_path = resolve_from_file(model_setting, config_path)
     tokenizer_path = resolve_from_file(tokenizer_setting, config_path)
-    dtype = _dtype_value(torch, str(model_config_data.get("torch_dtype", "auto")))
+    dtype = _b5_dtype_value(torch, str(model_config_data.get("torch_dtype", "auto")))
     # 加载模型和tokenizer
-    tokenizer, model = _load_model_bundle(
+    tokenizer, model = _load_b5_model_bundle(
         AutoModelForCausalLM,
         AutoTokenizer,
         model_path,

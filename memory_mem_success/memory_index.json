@@ -1,0 +1,22 @@
+{
+  "mem_conversation_wws1": {
+    "memory_id": "mem_conversation_wws1",
+    "memory_type": "conversation",
+    "title": "Conversation wws1",
+    "summary": "王稳淞是东北大学的学生。",
+    "path": "conversations/wws1.md",
+    "conversation_id": "wws1",
+    "created_at": "2026-07-08T22:52:08+08:00",
+    "updated_at": "2026-07-08T22:52:08+08:00"
+  },
+  "mem_conversation_wws2": {
+    "memory_id": "mem_conversation_wws2",
+    "memory_type": "conversation",
+    "title": "Conversation wws2",
+    "summary": "未找到关于洪佳鑫的学校信息。",
+    "path": "conversations/wws2.md",
+    "conversation_id": "wws2",
+    "created_at": "2026-07-08T22:52:35+08:00",
+    "updated_at": "2026-07-08T22:56:22+08:00"
+  }
+}

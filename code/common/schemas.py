@@ -54,6 +54,40 @@ def make_skill_result(
     }
 
 
+def make_task_execution_result(
+    task_id: str,
+    task: str,
+    status: str,
+    input_data: dict,
+    output: dict | None = None,
+    error: dict | None = None,
+    selected_tool: str | None = None,
+    selected_model: str | None = None,
+    executor_type: str | None = None,
+    dependencies: list[str] | None = None,
+    resources: dict | None = None,
+    latency_ms: float | None = None,
+) -> dict:
+    if status not in {"success", "error", "skipped"}:
+        raise ValueError(f"invalid task status: {status}")
+    if not isinstance(input_data, dict):
+        raise ValueError("task input_data must be a JSON object")
+    return {
+        "task_id": task_id,
+        "task": task,
+        "status": status,
+        "input": input_data,
+        "output": output,
+        "error": error,
+        "selected_tool": selected_tool,
+        "selected_model": selected_model,
+        "executor_type": executor_type,
+        "dependencies": dependencies or [],
+        "resources": resources,
+        "latency_ms": latency_ms,
+    }
+
+
 def make_error_payload(exc: Exception) -> dict:
     # Stable error codes let B2/B3 handle failures without depending on exception text.
     message = str(exc)

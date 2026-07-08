@@ -1,0 +1,12 @@
+{
+  "mem_conversation_webui_full_demo": {
+    "memory_id": "mem_conversation_webui_full_demo",
+    "memory_type": "conversation",
+    "title": "Conversation webui_full_demo",
+    "summary": "在世界杯中，门将的职责与常规足球比赛基本一致，但由于世界杯的高强度、高关注度以及淘汰赛制的压力，门将的角色更加关键：\n\n1. **守门核心**：作为球队最后一道防线，门将需阻止对方射门得分，尤其在世界杯淘汰赛中，一个失误可能导致球队直接出局。\n2. **扑救与反应**：面对世界顶级射手的射门，门将需具备极快的反应速度和精准的扑救能力。\n3. **控球与进攻组织**：世界杯中，门将常通过长传或短传发",
+    "path": "conversations/webui_full_demo.md",
+    "conversation_id": "webui_full_demo",
+    "created_at": "2026-07-08T21:47:29+08:00",
+    "updated_at": "2026-07-08T21:47:29+08:00"
+  }
+}

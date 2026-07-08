@@ -20,7 +20,7 @@ memory:
   compression:
     enabled: true
     method: llm
-    max_doc_chars: 1600
+    max_doc_chars: 2500
     max_answer_chars: 600
     max_messages: 8
     max_message_chars: 260
