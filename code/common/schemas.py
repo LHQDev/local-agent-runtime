@@ -5,7 +5,7 @@ from typing import Any
 
 
 VALID_ROLES = {"system", "user", "assistant", "tool"}
-VALID_TASK_EXECUTION_STATUSES = {"pending", "running", "success", "error", "skipped"}
+
 
 def make_ai_message(content: str = "", tool_calls: list[dict] | None = None) -> dict:
     message = {
@@ -143,62 +143,3 @@ def validate_messages(messages: Any) -> list[dict]:
                 if field not in message:
                     raise ValueError(f"tool message {index} missing {field}")
     return messages
-
-
-# 生成任务执行结果的函数
-def make_task_execution_result(
-    task_id: str,
-    task: str,
-    status: str,
-    input_data: dict | None = None,
-    output: dict | None = None,
-    error: dict | None = None,
-    selected_tool: str | None = None,
-    selected_model: str | None = None,
-    executor_type: str | None = None,
-    dependencies: list[str] | None = None,
-    resources: dict | None = None,
-    latency_ms: float | None = None,
-) -> dict:
-    result = {
-        "task_id": task_id,
-        "task": task,
-        "status": status,
-        "input": input_data or {},
-        "output": output,
-        "error": error,
-        "selected_tool": selected_tool,
-        "selected_model": selected_model,
-        "executor_type": executor_type,
-        "dependencies": dependencies or [],
-        "resources": resources or {},
-        "latency_ms": latency_ms,
-    }
-    validate_task_execution_result(result)
-    return result
-
-# 验证任务执行结果的函数
-def validate_task_execution_result(result: dict) -> None:
-    if not isinstance(result, dict):
-        raise ValueError("TaskExecutionResult must be an object")
-    if not isinstance(result.get("task_id"), str) or not result["task_id"]:
-        raise ValueError("TaskExecutionResult task_id must be a non-empty string")
-    if not isinstance(result.get("task"), str) or not result["task"]:
-        raise ValueError("TaskExecutionResult task must be a non-empty string")
-    if result.get("status") not in VALID_TASK_EXECUTION_STATUSES:
-        raise ValueError(f"invalid task execution status: {result.get('status')}")
-    if not isinstance(result.get("input"), dict):
-        raise ValueError("TaskExecutionResult input must be an object")
-    if result.get("output") is not None:
-        ensure_json_object(result["output"], "TaskExecutionResult output")
-    if result.get("error") is not None:
-        ensure_json_object(result["error"], "TaskExecutionResult error")
-    dependencies = result.get("dependencies")
-    if not isinstance(dependencies, list) or not all(isinstance(item, str) for item in dependencies):
-        raise ValueError("TaskExecutionResult dependencies must be an array of strings")
-    if not isinstance(result.get("resources"), dict):
-        raise ValueError("TaskExecutionResult resources must be an object")
-    for optional_string in ("selected_tool", "selected_model", "executor_type"):
-        value = result.get(optional_string)
-        if value is not None and not isinstance(value, str):
-            raise ValueError(f"TaskExecutionResult {optional_string} must be a string or null")

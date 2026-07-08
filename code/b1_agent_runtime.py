@@ -12,16 +12,23 @@ from common.path_utils import resolve_cli_path, resolve_from_file
 from common.schemas import validate_ai_message
 
 
+# B1 主运行时：串起 B5 记忆、B3 工具、B4 AIMessage，并负责产物落盘。
 def _validate_runtime_input(payload: dict) -> dict:
     if not isinstance(payload, dict):
         raise ValueError("runtime_input.json must contain an object")
+
+    # 执行模式：integrated 调真实模块，fixture 用固定样例验收。
     execution_mode = payload.setdefault("execution_mode", "integrated")
     if execution_mode not in {"integrated", "fixture"}:
         raise ValueError("execution_mode must be integrated or fixture")
+
+    # runtime_input 的最小必填字段。
     required = ["conversation_id", "user_input", "system_prompt_path", "toolset", "max_turns", "save_memory"]
     missing = [field for field in required if field not in payload]
     if missing:
         raise ValueError(f"runtime input missing: {', '.join(missing)}")
+
+    # 基础类型校验，避免 Agent loop 中途才报错。
     if not isinstance(payload["conversation_id"], str) or not payload["conversation_id"]:
         raise ValueError("conversation_id must be a non-empty string")
     if not isinstance(payload["user_input"], str) or not payload["user_input"].strip():
@@ -30,6 +37,8 @@ def _validate_runtime_input(payload: dict) -> dict:
         raise ValueError("max_turns must be a positive integer")
     if payload["save_memory"] not in {"none", "conversation", "global"}:
         raise ValueError("save_memory must be none, conversation, or global")
+
+    # fixture 模式需要预置 memory、tools schema、AIMessage、ToolMessage。
     if execution_mode == "fixture":
         fixtures = payload.get("fixtures")
         if not isinstance(fixtures, dict):
@@ -45,6 +54,8 @@ def _validate_runtime_input(payload: dict) -> dict:
             raise ValueError(f"fixtures missing paths: {', '.join(missing_fixtures)}")
         if payload["save_memory"] != "none":
             raise ValueError("fixture mode requires save_memory=none")
+
+    # integrated 模式才会真正连接 B5 记忆和 B3 工具配置。
     else:
         selected_ids = payload.setdefault("selected_memory_ids", [])
         if not isinstance(selected_ids, list) or not all(isinstance(item, str) for item in selected_ids):
@@ -52,14 +63,16 @@ def _validate_runtime_input(payload: dict) -> dict:
         payload.setdefault("use_global_memory", False)
         if not isinstance(payload["use_global_memory"], bool):
             raise ValueError("use_global_memory must be boolean")
-        # 组员新增: memory retrieval 字段默认值
+
+        # 记忆检索支持手动、关键词、向量三种方式。
         payload.setdefault("memory_retrieval_mode", "manual")
         if payload["memory_retrieval_mode"] not in {"manual", "keyword", "vector"}:
             raise ValueError("memory_retrieval_mode must be manual, keyword, or vector")
         payload.setdefault("memory_top_k", 5)
         if not isinstance(payload["memory_top_k"], int) or isinstance(payload["memory_top_k"], bool) or payload["memory_top_k"] < 1:
             raise ValueError("memory_top_k must be a positive integer")
-    # 新增: turns 字段校验
+
+    # 多轮对话的后续用户输入。
     turns = payload.setdefault("turns", [])
     if not isinstance(turns, list):
         raise ValueError("turns must be a list")
@@ -68,22 +81,18 @@ def _validate_runtime_input(payload: dict) -> dict:
             raise ValueError(f"turn {i} must be an object")
         if not isinstance(turn.get("user_input"), str) or not turn["user_input"].strip():
             raise ValueError(f"turn {i} user_input must be a non-empty string")
-    # 新增: cli_mode 字段校验
+
+    # CLI 模式会进入交互式多轮输入。
     cli_mode = payload.setdefault("cli_mode", False)
     if not isinstance(cli_mode, bool):
         raise ValueError("cli_mode must be boolean")
-    # 新增: resume 字段校验
+
+    # resume=true 时尝试从 checkpoint.json 恢复。
     payload.setdefault("resume", False)
     if not isinstance(payload["resume"], bool):
         raise ValueError("resume must be boolean")
-    # cys add
-    payload.setdefault("planning", "none")
-    if payload["planning"] not in {"none", "plan_and_execute"}:
-        raise ValueError("planning must be none or plan_and_execute")
-    payload.setdefault("schema_passing", "prompt_injection")
-    if payload["schema_passing"] not in {"prompt_injection", "native_tools"}:
-        raise ValueError("schema_passing must be prompt_injection or native_tools")
-    # 新增: prompt_switches 字段校验
+
+    # Prompt 切换：可以切到模板文件，也可以直接切到临时 prompt 文本。
     prompt_switches = payload.setdefault("prompt_switches", [])
     if not isinstance(prompt_switches, list):
         raise ValueError("prompt_switches must be a list")
@@ -92,11 +101,14 @@ def _validate_runtime_input(payload: dict) -> dict:
             raise ValueError(f"prompt_switch {i} must be an object")
         if not isinstance(sw.get("after_user_turn"), int) or isinstance(sw["after_user_turn"], bool) or sw["after_user_turn"] < 0:
             raise ValueError(f"prompt_switch {i} after_user_turn must be a non-negative integer")
-        if not isinstance(sw.get("prompt_path"), str) or not sw["prompt_path"]:
-            raise ValueError(f"prompt_switch {i} prompt_path must be a non-empty string")
+        has_prompt_path = isinstance(sw.get("prompt_path"), str) and bool(sw["prompt_path"].strip())
+        has_prompt_text = isinstance(sw.get("prompt_text"), str) and bool(sw["prompt_text"].strip())
+        if has_prompt_path == has_prompt_text:
+            raise ValueError(f"prompt_switch {i} must contain exactly one of prompt_path or prompt_text")
+
     return payload
 
-
+# 把 B5 选中的记忆拼进 SystemMessage，便于模型在回答时引用。
 def _memory_context(selected_memory: dict) -> str:
     sections = []
     for document in selected_memory.get("selected_memory_docs", []):
@@ -106,22 +118,15 @@ def _memory_context(selected_memory: dict) -> str:
         )
     return "\n\n".join(sections)
 
-
-def _compose_system_prompt(base_prompt: str, memory_context: str = "", history_summary: str = "") -> str:
-    parts = [base_prompt.strip()]
-    if memory_context.strip():
-        parts.append(memory_context.strip())
-    if history_summary.strip():
-        parts.append(history_summary.strip())
-    return "\n\n".join(part for part in parts if part)
-
-
+#从 model.yaml 读默认推理模式
 def _default_llm_mode(model_config: Path) -> str:
+    # 默认 LLM 模式来自 model_config；演示时常用 mock 保证稳定。
     config = read_yaml(model_config)
     return config.get("runtime", {}).get("default_mode", "mock")
 
 
 def _checkpoint_path(output_dir: Path) -> Path:
+    # 断点续跑只认当前输出目录下的 checkpoint.json。
     return output_dir / "checkpoint.json"
 
 
@@ -135,10 +140,10 @@ def _save_checkpoint(
     selected_memory: dict,
     execution_mode: str,
     output_dir: Path,
-    stage: str = "before_llm",
-    extra_state: dict | None = None,
+    step_state: dict | None = None,
 ) -> Path:
     """Save current Agent state to checkpoint.json."""
+    # 既支持轮级恢复，也支持本轮工具调用完成后的步级恢复。
     checkpoint = {
         "conversation_id": runtime["conversation_id"],
         "execution_mode": execution_mode,
@@ -149,11 +154,10 @@ def _save_checkpoint(
         "tools_schema": tools_schema,
         "selected_memory": selected_memory,
         "runtime_input": runtime,
-        "stage": stage,
         "saved_at": now_iso(),
     }
-    if extra_state:
-        checkpoint.update(extra_state)
+    if step_state:
+        checkpoint["step_state"] = step_state
     path = _checkpoint_path(output_dir)
     write_json(checkpoint, path)
     print(f"checkpoint saved: {path}")
@@ -162,6 +166,7 @@ def _save_checkpoint(
 
 def _load_checkpoint(output_dir: Path) -> dict | None:
     """Load checkpoint if it exists, otherwise return None."""
+    # 恢复时会校验关键字段，避免读到坏存档。
     path = _checkpoint_path(output_dir)
     if not path.is_file():
         return None
@@ -175,6 +180,7 @@ def _load_checkpoint(output_dir: Path) -> dict | None:
 
 
 def _remove_checkpoint(output_dir: Path) -> None:
+    # 全部轮次成功结束后删除 checkpoint，表示无需再恢复。
     path = _checkpoint_path(output_dir)
     if path.is_file():
         path.unlink()
@@ -183,12 +189,14 @@ def _remove_checkpoint(output_dir: Path) -> None:
 
 def generate_ai_message(*args, **kwargs) -> dict:
     """Lazy B4 proxy retained as the integrated-mode injection point."""
+    # B1 不直接造 AIMessage，统一交给 B4。
     from b4_local_agent_llm import generate_ai_message as b4_generate_ai_message
 
     return b4_generate_ai_message(*args, **kwargs)
 
 
 def _load_fixture_inputs(input_file: Path, runtime: dict) -> dict:
+    # fixture 模式读取固定样例，适合无模型、无工具环境下做验收。
     fixtures = runtime["fixtures"]
     selected_memory = read_json(resolve_from_file(fixtures["selected_memory_path"], input_file))
     tools_schema = read_json(resolve_from_file(fixtures["tools_schema_path"], input_file))
@@ -213,6 +221,7 @@ def _load_fixture_inputs(input_file: Path, runtime: dict) -> dict:
 
 
 def _fixture_tool_messages(tool_calls: list[dict], preset_messages: dict) -> list[dict]:
+    # fixture 模式下按 tool_call_id 找回预置 ToolMessage。
     results = []
     for call in tool_calls:
         call_id = call.get("id")
@@ -243,70 +252,70 @@ def _run_single_turn(
     turn_index: int,
     *,
     raise_on_error: bool = True,
-    append_user: bool = True,
-    before_llm_callback=None,
-    checkpoint_callback=None,
+    checkpoint_writer=None,
+    resume_step: dict | None = None,
 ) -> dict:
     """Run a single turn of the Agent loop starting from a HumanMessage.
 
     Returns a dict with keys: messages, tool_rounds, llm_calls, turns,
     final_answer, status, terminal_error, all_tool_messages.
     """
-    if append_user:
+    # 单轮核心闭环：User -> B4 AIMessage -> 可选 B3 ToolMessage -> B4 继续。
+    step_state = resume_step if isinstance(resume_step, dict) and resume_step.get("turn_index") == turn_index else None
+    if not step_state:
         messages.append({"role": "user", "content": user_input})
-    turns = []
-    all_tool_messages = []
+    turns = deepcopy(step_state.get("turns_so_far", [])) if step_state else []
+    all_tool_messages = deepcopy(step_state.get("all_tool_messages_so_far", [])) if step_state else []
+    resume_phase = step_state.get("phase") if step_state else None
     final_answer = ""
     status = "success"
     terminal_error = None
 
     while True:
-        if before_llm_callback:
-            callback_result = before_llm_callback(messages, llm_calls, tool_rounds)
-            if isinstance(callback_result, dict):
-                messages = callback_result.get("messages", messages)
-                llm_calls += callback_result.get("llm_calls_added", 0)
-            elif isinstance(callback_result, list):
-                messages = callback_result
-        if checkpoint_callback:
-            checkpoint_callback(messages, tool_rounds, llm_calls, "before_llm")
-        llm_calls += 1
         turn_start = perf_counter()
-        if execution_mode == "fixture":
-            if llm_calls > len(fixture_data["ai_messages"]):
-                raise ValueError("fixture AIMessage sequence ended before a final answer")
-            ai_message = deepcopy(fixture_data["ai_messages"][llm_calls - 1])
-            llm_status = "success"
-            llm_error = None
+        if resume_phase == "tool_calls":
+            ai_message = deepcopy(step_state["ai_message"])
+            llm_status = step_state.get("llm_status", "success")
+            llm_error = step_state.get("llm_error")
+            turn = deepcopy(step_state["current_turn"])
+            completed_tool_messages = deepcopy(step_state.get("completed_tool_messages", []))
+            resume_phase = None
         else:
-            llm_result = generate_ai_message(
-                str(model_file),
-                messages,
-                tools_schema,
-                mode,
-                str(output_dir / "llm_calls"),
-                f"llm_call_{llm_calls:03d}",
-                planning=runtime.get("planning", "none"),
-                schema_passing=runtime.get("schema_passing", "prompt_injection"),
-                tools_config=str(tools_file) if tools_file else None,
-                toolset=runtime.get("toolset"),
-                expert_config_path=str(model_file.parent / "expert_models.yaml") if model_file else None,
-            )
-            if not isinstance(llm_result, dict) or not isinstance(llm_result.get("ai_message"), dict):
-                raise ValueError("B4 result must contain an ai_message object")
-            ai_message = llm_result["ai_message"]
-            llm_status = llm_result.get("status")
-            llm_error = llm_result.get("error")
-        messages.append(ai_message)
-        turn = {
-            "turn_index": llm_calls,
-            "ai_message": ai_message,
-            "llm_status": llm_status,
-            "llm_error": llm_error,
-            "tool_messages": [],
-            "latency_ms": None,
-        }
+            llm_calls += 1
+            # fixture 直接取预置 AIMessage，integrated 则调用 B4。
+            if execution_mode == "fixture":
+                if llm_calls > len(fixture_data["ai_messages"]):
+                    raise ValueError("fixture AIMessage sequence ended before a final answer")
+                ai_message = deepcopy(fixture_data["ai_messages"][llm_calls - 1])
+                llm_status = "success"
+                llm_error = None
+            else:
+                llm_result = generate_ai_message(
+                    str(model_file),
+                    messages,
+                    tools_schema,
+                    mode,
+                    str(output_dir / "llm_calls"),
+                    f"llm_call_{llm_calls:03d}",
+                )
+                if not isinstance(llm_result, dict) or not isinstance(llm_result.get("ai_message"), dict):
+                    raise ValueError("B4 result must contain an ai_message object")
+                ai_message = llm_result["ai_message"]
+                llm_status = llm_result.get("status")
+                llm_error = llm_result.get("error")
+            messages.append(ai_message)
+            # turn 会写入 trace，方便验收时看每次 LLM/工具调用。
+            turn = {
+                "turn_index": llm_calls,
+                "ai_message": ai_message,
+                "llm_status": llm_status,
+                "llm_error": llm_error,
+                "tool_messages": [],
+                "latency_ms": None,
+            }
+            completed_tool_messages = []
         if llm_status != "success":
+            # B4 没能产出合法 AIMessage 时，终止本轮并记录错误。
             status = "llm_parse_error"
             terminal_error = {
                 "type": "LLMParseError",
@@ -319,12 +328,14 @@ def _run_single_turn(
             break
         tool_calls = ai_message.get("tool_calls", [])
         if not tool_calls:
+            # 没有 tool_calls 就说明模型给出了最终回答。
             final_answer = ai_message["content"]
             print(f"content: {final_answer}")
             turn["latency_ms"] = round((perf_counter() - turn_start) * 1000, 3)
             turns.append(turn)
             break
         if tool_rounds >= runtime["max_turns"]:
+            # max_turns 防止模型无限请求工具。
             requested = ", ".join(call.get("name", "unknown") for call in tool_calls)
             final_answer = (
                 "任务因超过最大工具调用轮次而终止，"
@@ -344,23 +355,84 @@ def _run_single_turn(
                 tool_calls,
                 fixture_data["tool_messages"],
             )
+            messages.extend(tool_messages)
+            all_tool_messages.extend(tool_messages)
         else:
+            # 有 tool_calls 时逐个交给 B3，完成一个就写一次 checkpoint。
             from b3_tool_layer import execute_tool_calls as _b3_execute
 
-            tool_messages = _b3_execute(
-                tool_calls,
-                str(tools_file),
-                runtime["toolset"],
-                str(output_dir),
-            )
+            tool_messages = list(completed_tool_messages)
+            if checkpoint_writer:
+                checkpoint_writer(
+                    messages,
+                    tool_rounds,
+                    llm_calls,
+                    {
+                        "phase": "tool_calls",
+                        "turn_index": turn_index,
+                        "user_input": user_input,
+                        "ai_message": ai_message,
+                        "llm_status": llm_status,
+                        "llm_error": llm_error,
+                        "tool_calls": tool_calls,
+                        "completed_tool_messages": tool_messages,
+                        "current_turn": turn,
+                        "turns_so_far": turns,
+                        "all_tool_messages_so_far": all_tool_messages,
+                    },
+                )
+            for tool_index, raw_call in enumerate(tool_calls):
+                if tool_index < len(completed_tool_messages):
+                    continue
+                single_call = deepcopy(raw_call)
+                single_call.setdefault("id", f"call_{tool_index + 1:03d}")
+                step_messages = _b3_execute(
+                    [single_call],
+                    str(tools_file),
+                    runtime["toolset"],
+                    str(output_dir),
+                )
+                messages.extend(step_messages)
+                all_tool_messages.extend(step_messages)
+                tool_messages.extend(step_messages)
+                turn["tool_messages"] = tool_messages
+                write_json(tool_messages, output_dir / "tool_messages.json")
+                if checkpoint_writer:
+                    checkpoint_writer(
+                        messages,
+                        tool_rounds,
+                        llm_calls,
+                        {
+                            "phase": "tool_calls",
+                            "turn_index": turn_index,
+                            "user_input": user_input,
+                            "ai_message": ai_message,
+                            "llm_status": llm_status,
+                            "llm_error": llm_error,
+                            "tool_calls": tool_calls,
+                            "completed_tool_messages": tool_messages,
+                            "current_turn": turn,
+                            "turns_so_far": turns,
+                            "all_tool_messages_so_far": all_tool_messages,
+                        },
+                    )
         tool_rounds += 1
-        messages.extend(tool_messages)
-        all_tool_messages.extend(tool_messages)
-        if checkpoint_callback:
-            checkpoint_callback(messages, tool_rounds, llm_calls, "after_tool")
         turn["tool_messages"] = tool_messages
         turn["latency_ms"] = round((perf_counter() - turn_start) * 1000, 3)
         turns.append(turn)
+        if checkpoint_writer:
+            checkpoint_writer(
+                messages,
+                tool_rounds,
+                llm_calls,
+                {
+                    "phase": "before_next_llm",
+                    "turn_index": turn_index,
+                    "user_input": user_input,
+                    "turns_so_far": turns,
+                    "all_tool_messages_so_far": all_tool_messages,
+                },
+            )
 
     return {
         "messages": messages,
@@ -376,6 +448,7 @@ def _run_single_turn(
 
 def _reload_system_prompt(prompt_path: str, input_file: Path) -> str:
     """Read a system prompt template from file."""
+    # /prompt 和 prompt_switches 读取的都是这里。
     resolved = resolve_from_file(prompt_path, input_file)
     return read_text(resolved).strip()
 
@@ -389,14 +462,18 @@ def _check_prompt_switch(
 
     Args:
         current_turn: Current user turn index (1-based).
-        switches: List of {"after_user_turn": int, "prompt_path": str}.
+        switches: List of {"after_user_turn": int, "prompt_path": str} or
+            {"after_user_turn": int, "prompt_text": str}.
         input_file: Path to the runtime_input.json for relative path resolution.
 
     Returns:
         New system prompt string if a switch occurred, None otherwise.
     """
+    # after_user_turn=N 表示第 N 轮用户输入之后，下一轮开始前切换。
     for switch in switches:
         if switch.get("after_user_turn") == current_turn - 1:
+            if isinstance(switch.get("prompt_text"), str):
+                return switch["prompt_text"].strip()
             return _reload_system_prompt(switch["prompt_path"], input_file)
     return None
 
@@ -404,7 +481,6 @@ def _check_prompt_switch(
 def _run_conversation_loop(
     runtime: dict,
     system_prompt: str,
-    memory_context: str,
     messages: list[dict],
     tools_schema: list[dict],
     tools_file: Path | None,
@@ -423,6 +499,7 @@ def _run_conversation_loop(
 
     Returns the full result dict (same shape as run_agent return).
     """
+    # 多轮入口：预置 turns、CLI 交互、Web 注入的多轮请求都走这里。
     started = perf_counter()
     conversation_messages = list(messages)  # copy, keep SystemMessage
     all_turns: list[dict] = []
@@ -435,20 +512,16 @@ def _run_conversation_loop(
     llm_calls_total = 0
     trace_compress_events: list[dict] = []
     trace_prompt_events: list[dict] = []
-    history_summary = ""
-    current_prompt_base = system_prompt
-    current_system_prompt = _compose_system_prompt(current_prompt_base, memory_context, history_summary)
-    resume_without_user_append = False
 
     if selected_memory.get("status") in {"partial", "error"}:
         warnings.append("memory selection completed with errors")
 
-    # Checkpoint resume
+    # 断点恢复：resume 或 CLI 启动时优先检查 checkpoint。
     checkpoint = None
     if runtime.get("resume") or runtime.get("cli_mode"):
         checkpoint = _load_checkpoint(output_dir)
         if checkpoint and not runtime.get("resume") and runtime.get("cli_mode"):
-            # CLI mode: ask user whether to resume
+            # CLI 模式会询问是否恢复，Web/API 模式由 resume 字段决定。
             answer = input("检测到上次存档，是否从中恢复？(y/n): ").strip().lower()
             if answer not in ("y", "yes"):
                 checkpoint = None
@@ -457,6 +530,7 @@ def _run_conversation_loop(
                 print("从存档恢复...")
 
     if checkpoint:
+        # 从存档恢复 messages、轮次计数、工具 schema 和记忆选择。
         conversation_messages = checkpoint["messages"]
         tool_rounds_total = checkpoint["tool_rounds"]
         llm_calls_total = checkpoint["llm_calls"]
@@ -464,31 +538,28 @@ def _run_conversation_loop(
         tools_schema = checkpoint["tools_schema"]
         selected_memory = checkpoint["selected_memory"]
         execution_mode = checkpoint["execution_mode"]
-        current_prompt_base = checkpoint.get("current_prompt_base", current_prompt_base)
-        memory_context = checkpoint.get("memory_context", memory_context)
-        history_summary = checkpoint.get("history_summary", history_summary)
-        resume_without_user_append = True
-        # Build turn_inputs from remaining turns (skip completed ones)
+        # 只保留还没完成的用户轮次，避免重复执行。
         all_turn_inputs = [{"user_input": runtime["user_input"], "source": "initial"}]
         for t in runtime.get("turns", []):
             all_turn_inputs.append({"user_input": t["user_input"], "source": "batch"})
         turn_inputs = all_turn_inputs[turn_index - 1:]  # skip completed turns
-        # Extract SystemMessage content from restored messages
+        # SystemMessage 也从 checkpoint 恢复，保留已切换的 prompt。
         if conversation_messages and conversation_messages[0]["role"] == "system":
             current_system_prompt = conversation_messages[0]["content"]
+        resume_step = checkpoint.get("step_state")
 
-    # Build turn queue (only if not resumed from checkpoint)
+    # 非恢复模式：把初始 user_input 和 turns 拼成待执行队列。
     if not checkpoint:
         turn_inputs: list[dict] = [{"user_input": runtime["user_input"], "source": "initial"}]
         for t in runtime.get("turns", []):
             turn_inputs.append({"user_input": t["user_input"], "source": "batch"})
 
         turn_index = 1
-        current_system_prompt = _compose_system_prompt(current_prompt_base, memory_context, history_summary)
+        current_system_prompt = system_prompt
+        resume_step = None
     conversation_stopped = False
 
-    # CLI mode: if all pre-defined turns are done (e.g. after checkpoint resume),
-    # read the next interactive input so the while loop can enter.
+    # CLI 预置轮次结束后，继续读取用户交互输入。
     if runtime.get("cli_mode") and not turn_inputs:
         try:
             while True:
@@ -502,19 +573,19 @@ def _run_conversation_loop(
                     if cmd == "/exit":
                         conversation_stopped = True
                         break
+                    elif cmd == "/prompt-text" and len(parts) > 1:
+                        current_system_prompt = parts[1].strip()
+                        print("已切换为临时 prompt 文本")
                     elif cmd == "/prompt" and len(parts) > 1:
                         prompt_name = parts[1].strip()
                         prompt_path = f"../prompts/{prompt_name}.txt"
                         try:
-                            current_prompt_base = _reload_system_prompt(prompt_path, input_file)
-                            current_system_prompt = _compose_system_prompt(current_prompt_base, memory_context, history_summary)
-                            if conversation_messages and conversation_messages[0]["role"] == "system":
-                                conversation_messages[0]["content"] = current_system_prompt
+                            current_system_prompt = _reload_system_prompt(prompt_path, input_file)
                             print(f"已切换为 {prompt_name}.txt")
                         except Exception as exc:
                             print(f"切换失败: {exc}")
                     else:
-                        print(f"未知命令: {next_input} (支持: /exit, /prompt <name>)")
+                        print(f"未知命令: {next_input} (支持: /exit, /prompt <name>, /prompt-text <text>)")
                     continue
                 turn_inputs.append({"user_input": next_input, "source": "cli"})
                 break
@@ -524,80 +595,79 @@ def _run_conversation_loop(
 
     while turn_inputs and not conversation_stopped:
         turn_info = turn_inputs[0]  # peek (don't pop yet — pop after success)
+        current_resume_step = resume_step if isinstance(resume_step, dict) and resume_step.get("turn_index") == turn_index else None
 
-        # Check prompt switch
+        # 每轮开始前检查是否需要切换 System Prompt。
         prompt_switches = runtime.get("prompt_switches", [])
-        if prompt_switches:
+        if prompt_switches and not current_resume_step:
             new_prompt = _check_prompt_switch(turn_index, prompt_switches, input_file)
             if new_prompt:
-                current_prompt_base = new_prompt
-                current_system_prompt = _compose_system_prompt(current_prompt_base, memory_context, history_summary)
-                if conversation_messages and conversation_messages[0]["role"] == "system":
-                    conversation_messages[0]["content"] = current_system_prompt
+                current_system_prompt = new_prompt
                 print(f"prompt switched at turn {turn_index}")
                 trace_prompt_events.append({
                     "event": "prompt_switch",
                     "at_turn": turn_index,
                 })
 
-        def _prepare_before_llm(current_messages: list[dict], current_llm_calls: int, _tool_rounds: int) -> dict:
-            nonlocal conversation_messages, history_summary
-            if current_messages and current_messages[0]["role"] == "system":
-                current_messages[0]["content"] = _compose_system_prompt(current_prompt_base, memory_context, history_summary)
-            if execution_mode != "integrated" or model_file is None:
-                return {"messages": current_messages, "llm_calls_added": 0}
+        # 每轮开始前检查历史是否超长，超长则调用 B1 压缩。
+        if execution_mode == "integrated" and model_file is not None and not current_resume_step:
             from b1_compression import _compress_history, _get_max_input_tokens
 
             max_tokens = _get_max_input_tokens(model_file)
-            compression_result = _compress_history(
-                current_messages,
+            before_len = len(conversation_messages)
+            conversation_messages = _compress_history(
+                conversation_messages,
                 max_tokens,
                 str(model_file),
                 str(output_dir),
-                current_llm_calls + 1,
-                mode,
+                llm_calls_total + 1,
             )
-            compressed_messages = compression_result["messages"]
-            if compression_result.get("compressed"):
-                summary_block = compression_result.get("summary_block", "")
-                history_summary = _compose_system_prompt(history_summary, "", summary_block) if history_summary else summary_block
-                if compressed_messages and compressed_messages[0]["role"] == "system":
-                    compressed_messages[0]["content"] = _compose_system_prompt(current_prompt_base, memory_context, history_summary)
+            if len(conversation_messages) < before_len:
                 trace_compress_events.append({
                     "event": "compress",
-                    "before_messages": compression_result.get("before_messages"),
-                    "after_messages": compression_result.get("after_messages"),
-                    "estimated_tokens": compression_result.get("estimated_tokens"),
-                    "compressed_messages": compression_result.get("compressed_messages"),
+                    "before_messages": before_len,
+                    "after_messages": len(conversation_messages),
                     "at_turn": turn_index,
-                    "at_llm_call": current_llm_calls,
-                    "summary_llm_call": compression_result.get("summary_llm_call"),
+                    "at_llm_call": llm_calls_total,
                 })
-                return {"messages": compressed_messages, "llm_calls_added": 1}
-            return {"messages": compressed_messages, "llm_calls_added": 0}
 
-        def _checkpoint_current_turn(current_messages: list[dict], turn_tool_rounds: int, current_llm_calls: int, stage: str) -> None:
-            if execution_mode != "integrated":
-                return
+        # 真正跑本轮前先保存 checkpoint，方便失败后续跑。
+        if execution_mode == "integrated" and not current_resume_step:
             _save_checkpoint(
-                current_messages, tool_rounds_total + turn_tool_rounds, current_llm_calls,
+                conversation_messages, tool_rounds_total, llm_calls_total,
                 runtime, turn_index, tools_schema, selected_memory,
-                execution_mode, output_dir, stage,
-                {
-                    "current_prompt_base": current_prompt_base,
-                    "memory_context": memory_context,
-                    "history_summary": history_summary,
-                },
+                execution_mode, output_dir,
             )
 
         turn_outdir = output_dir / f"turn_{turn_index}"
         turn_outdir.mkdir(parents=True, exist_ok=True)
 
-        # Ensure SystemMessage reflects current prompt
+        # 本轮调用前把当前 prompt 写回 SystemMessage。
         if conversation_messages and conversation_messages[0]["role"] == "system":
-            conversation_messages[0]["content"] = _compose_system_prompt(current_prompt_base, memory_context, history_summary)
+            conversation_messages[0]["content"] = current_system_prompt
 
         llm_calls_before = llm_calls_total
+        tool_rounds_before = tool_rounds_total
+
+        def write_step_checkpoint(
+            current_messages: list[dict],
+            current_tool_rounds: int,
+            current_llm_calls: int,
+            step_state: dict | None = None,
+        ) -> None:
+            _save_checkpoint(
+                current_messages,
+                tool_rounds_before + current_tool_rounds,
+                current_llm_calls,
+                runtime,
+                turn_index,
+                tools_schema,
+                selected_memory,
+                execution_mode,
+                output_dir,
+                step_state,
+            )
+
         turn_result = _run_single_turn(
             turn_info["user_input"],
             conversation_messages,
@@ -613,11 +683,10 @@ def _run_conversation_loop(
             fixture_data,
             turn_index,
             raise_on_error=raise_on_error,
-            append_user=not resume_without_user_append,
-            before_llm_callback=_prepare_before_llm,
-            checkpoint_callback=_checkpoint_current_turn,
+            checkpoint_writer=write_step_checkpoint if execution_mode == "integrated" else None,
+            resume_step=current_resume_step,
         )
-        resume_without_user_append = False
+        resume_step = None
         conversation_messages = turn_result["messages"]
         llm_calls_total = turn_result["llm_calls"]
         tool_rounds_total += turn_result["tool_rounds"]
@@ -629,7 +698,7 @@ def _run_conversation_loop(
             final_status = turn_result["status"]
             final_error = turn_result["terminal_error"]
 
-        # Write per-turn outputs
+        # 每轮单独落盘，验收时可以打开 turn_N 看过程。
         write_json(conversation_messages, turn_outdir / "messages.json")
         write_text(turn_result["final_answer"].strip() + "\n", turn_outdir / "final_answer.md")
         turn_trace = {
@@ -646,14 +715,14 @@ def _run_conversation_loop(
         if turn_result["status"] != "success":
             if not runtime["cli_mode"]:
                 break  # batch mode stops on error
-            # CLI mode: don't consume the turn, let user retry or skip
+            # CLI 模式失败不消耗本轮，允许用户重试。
             print(f"本轮对话出错 ({turn_result['status']})，请重试或输入 /exit 退出。")
             continue
 
         turn_inputs.pop(0)  # consume after success
         turn_index += 1
 
-        # --- CLI interactive: read next input if no more pre-defined turns ---
+        # CLI 模式下没有预置输入后，继续读下一句或命令。
         if runtime["cli_mode"] and not turn_inputs:
             try:
                 while True:
@@ -663,26 +732,27 @@ def _run_conversation_loop(
                         conversation_stopped = True
                         break
                     if next_input.startswith("/"):
-                        # handle commands
+                        # /prompt 切模板，/prompt-text 切临时文本。
                         parts = next_input.split(maxsplit=1)
                         cmd = parts[0].lower()
                         if cmd == "/exit":
                             conversation_stopped = True
                             break
+                        elif cmd == "/prompt-text" and len(parts) > 1:
+                            current_system_prompt = parts[1].strip()
+                            print("已切换为临时 prompt 文本")
+                            # stay in the loop, don't add to turn_inputs
                         elif cmd == "/prompt" and len(parts) > 1:
                             prompt_name = parts[1].strip()
                             prompt_path = f"../prompts/{prompt_name}.txt"
                             try:
-                                current_prompt_base = _reload_system_prompt(prompt_path, input_file)
-                                current_system_prompt = _compose_system_prompt(current_prompt_base, memory_context, history_summary)
-                                if conversation_messages and conversation_messages[0]["role"] == "system":
-                                    conversation_messages[0]["content"] = current_system_prompt
+                                current_system_prompt = _reload_system_prompt(prompt_path, input_file)
                                 print(f"已切换为 {prompt_name}.txt")
                             except Exception as exc:
                                 print(f"切换失败: {exc}")
                             # stay in the loop, don't add to turn_inputs
                         else:
-                            print(f"未知命令: {next_input} (支持: /exit, /prompt <name>)")
+                            print(f"未知命令: {next_input} (支持: /exit, /prompt <name>, /prompt-text <text>)")
                         continue  # read next input
                     # Normal text -> add as a turn
                     turn_inputs.append({"user_input": next_input, "source": "cli"})
@@ -691,11 +761,11 @@ def _run_conversation_loop(
                 print("\n对话结束。")
                 break
 
-    # All turns complete - remove checkpoint
+    # 所有轮次完成后删除 checkpoint，表示任务已正常闭环。
     if execution_mode == "integrated":
         _remove_checkpoint(output_dir)
 
-    # --- final output ---
+    # 根目录汇总最终 messages、final_answer 和 trace。
     final_answer = all_final_answers[-1] if all_final_answers else ""
     write_json(conversation_messages, output_dir / "messages.json")
     write_text(final_answer.strip() + "\n", output_dir / "final_answer.md")
@@ -714,13 +784,6 @@ def _run_conversation_loop(
         "turns": all_turns,
         "final_answer_path": "final_answer.md",
         "memory_save": {"requested": runtime["save_memory"], "status": "not_requested"},
-        "memory_retrieval": {
-            "mode": runtime.get("memory_retrieval_mode", "fixture" if execution_mode == "fixture" else "manual"),
-            "top_k": runtime.get("memory_top_k"),
-            "use_global_memory": runtime.get("use_global_memory"),
-            "selected_ids": [item.get("memory_id") for item in selected_memory.get("selected_memory_docs", [])],
-            "status": selected_memory.get("status"),
-        },
         "warnings": warnings,
         "error": final_error,
         "compress_events": trace_compress_events,
@@ -728,7 +791,7 @@ def _run_conversation_loop(
     }
     write_json(trace, output_dir / "trace.json")
 
-    # memory save
+    # 成功后按 save_memory 策略写回 B5 记忆。
     saved_memory = None
     if execution_mode == "integrated" and runtime["save_memory"] != "none" and trace["status"] == "success":
         try:
@@ -757,6 +820,7 @@ def _run_conversation_loop(
             write_json(trace, output_dir / "trace.json")
 
     if execution_mode == "integrated":
+        # runtime_log.jsonl 是轻量运行日志，方便按 conversation_id 回看。
         append_jsonl(
             {
                 "timestamp": now_iso(),
@@ -795,6 +859,7 @@ def run_agent(
     *,
     raise_on_error: bool = True,
 ) -> dict:
+    # 对外主入口：Web server、CLI、batch 最终都会调用到这里或它的包装。
     started = perf_counter()
     input_file = Path(input_path).resolve()
     output_dir = Path(outdir).resolve()
@@ -802,16 +867,19 @@ def run_agent(
     runtime = _validate_runtime_input(read_json(input_file))
     print(f"user_input: {runtime['user_input']}")
     execution_mode = runtime["execution_mode"]
+    # 先读取基础 System Prompt，后面可能拼记忆或被 prompt switch 替换。
     prompt_path = resolve_from_file(runtime["system_prompt_path"], input_file)
-    base_system_prompt = read_text(prompt_path).strip()
+    system_prompt = read_text(prompt_path).strip()
     fixture_data = None
     tools_file = memory_file = model_file = None
     if execution_mode == "fixture":
+        # fixture 不碰外部模块，只用固定 JSON 产物复现流程。
         fixture_data = _load_fixture_inputs(input_file, runtime)
         selected_memory = fixture_data["selected_memory"]
         tools_schema = fixture_data["tools_schema"]
         mode = "fixture"
     else:
+        # integrated 模式加载 B3 工具、B5 记忆、模型配置。
         if not tools_config or not memory_config or not model_config:
             raise ValueError("integrated mode requires tools_config, memory_config, and model_config")
         from b3_tool_layer import get_tools_schema
@@ -824,6 +892,7 @@ def run_agent(
         selected_memory_ids = list(runtime["selected_memory_ids"])
         load_global_memory = runtime["use_global_memory"]
         if runtime.get("memory_retrieval_mode") == "keyword":
+            # 关键词检索：先搜出相关记忆 id，再交给 load_memory。
             from b5_memory import search_memory_topk
             retrieval = search_memory_topk(
                 str(memory_file),
@@ -835,6 +904,7 @@ def run_agent(
             selected_memory_ids = list(dict.fromkeys(retrieved_ids + selected_memory_ids))
             load_global_memory = False
         elif runtime.get("memory_retrieval_mode") == "vector":
+            # 向量检索：同样只改变选中的记忆集合。
             from b5_memory import search_memory_vector_topk
             retrieval = search_memory_vector_topk(
                 str(memory_file),
@@ -856,7 +926,9 @@ def run_agent(
         tools_schema = get_tools_schema(str(tools_file), runtime["toolset"], str(output_dir))
         mode = llm_mode or _default_llm_mode(model_file)
     memory_context = _memory_context(selected_memory)
-    system_prompt = _compose_system_prompt(base_system_prompt, memory_context)
+    if memory_context:
+        # B5 记忆最终通过 SystemMessage 进入模型上下文。
+        system_prompt = f"{system_prompt}\n\n{memory_context}"
     messages = [
         {"role": "system", "content": system_prompt},
     ]
@@ -871,13 +943,12 @@ def run_agent(
     if selected_memory.get("status") in {"partial", "error"}:
         warnings.append("memory selection completed with errors")
 
-    # --- multi-turn or single-turn execution ---
-    has_multiple_turns = bool(runtime.get("turns")) or runtime.get("cli_mode") or runtime.get("resume") or execution_mode == "integrated"
+    # 有 turns、CLI 或 prompt_switch 时走多轮 loop，否则走单轮。
+    has_multiple_turns = bool(runtime.get("turns")) or runtime.get("cli_mode") or bool(runtime.get("prompt_switches"))
     if has_multiple_turns:
         return _run_conversation_loop(
             runtime=runtime,
-            system_prompt=base_system_prompt,
-            memory_context=memory_context,
+            system_prompt=system_prompt,
             messages=messages,
             tools_schema=tools_schema,
             tools_file=tools_file,
@@ -892,7 +963,7 @@ def run_agent(
             raise_on_error=raise_on_error,
         )
     else:
-        # single-turn: output to turn_1/ subdirectory for consistency
+        # 单轮也写 turn_1，和多轮输出目录结构保持一致。
         turn_outdir = output_dir / "turn_1"
         turn_outdir.mkdir(parents=True, exist_ok=True)
         turn_result = _run_single_turn(
@@ -910,7 +981,7 @@ def run_agent(
         status = turn_result["status"]
         terminal_error = turn_result["terminal_error"]
 
-    # --- output ---
+    # 单轮根目录汇总输出，Web 和验收脚本主要读这些文件。
     write_json(messages, turn_outdir / "messages.json")
     write_json(messages, output_dir / "messages.json")
     if execution_mode == "integrated":
@@ -944,6 +1015,7 @@ def run_agent(
 
     saved_memory = None
     if execution_mode == "integrated" and runtime["save_memory"] != "none" and trace["status"] == "success":
+        # 单轮成功后也支持写回 B5 记忆。
         try:
             from b5_memory import save_memory
 
@@ -981,6 +1053,7 @@ def run_agent(
         "elapsed_ms": round((perf_counter() - started) * 1000, 3),
     }
     if execution_mode == "integrated":
+        # 追加一条运行摘要，便于批量查看历史。
         append_jsonl(
             {
                 "timestamp": now_iso(),
@@ -999,6 +1072,7 @@ def run_agent(
 
 
 def build_parser() -> argparse.ArgumentParser:
+    # CLI 支持单任务、交互模式和批量任务三种入口。
     parser = argparse.ArgumentParser(description="Run the local Agent message and tool loop.")
     parser.add_argument("--input")
     parser.add_argument("--tools_config")
@@ -1007,7 +1081,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--llm_mode", choices=["mock", "prompt_json"], default=None)
     parser.add_argument("--outdir", required=True)
     parser.add_argument("--cli", action="store_true", help="Enable CLI interactive multi-turn mode")
-    parser.add_argument("--resume", action="store_true", help="Resume from checkpoint.json in outdir")
     parser.add_argument("--batch", help="Path to batch_input.json for batch mode")
     parser.add_argument("--max_workers", type=int, default=1, help="Max parallel tasks in batch mode (default 1)")
     return parser
@@ -1017,6 +1090,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         if args.batch:
+            # 批量任务由 b1_batch 负责调度多个 run_agent。
             from b1_batch import run_batch
             batch_input = resolve_cli_path(args.batch)
             outdir = resolve_cli_path(args.outdir)
@@ -1040,12 +1114,10 @@ def main(argv: list[str] | None = None) -> int:
         outdir = resolve_cli_path(args.outdir)
         outdir.mkdir(parents=True, exist_ok=True)
 
-        if args.cli or args.resume:
+        if args.cli:
+            # CLI 模式临时写一份输入文件，保证相对路径仍按原文件解析。
             runtime_payload = read_json(input_path)
-            if args.cli:
-                runtime_payload["cli_mode"] = True
-            if args.resume:
-                runtime_payload["resume"] = True
+            runtime_payload["cli_mode"] = True
             # Write temp input next to the original file so relative paths resolve correctly
             temp_input = input_path.parent / "_runtime_input_cli.json"
             write_json(runtime_payload, temp_input)
