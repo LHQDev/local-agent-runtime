@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-"""B4 批量工具调用评估。
+"""
+B4 批量工具调用评估。
 
 这个文件用于离线评估“模型是否选对工具调用”，不会参与 B1 主运行链路。
 输入通常是 data/messages/b4_5batch_tool_call_eval_sample.json 这类 batch 配置。
@@ -16,7 +17,7 @@ from common.path_utils import resolve_from_file
 from .generation import _safe_id, _schema_text_chars, _tool_names_from_schema
 from .service import generate_ai_message
 
-
+# 拼装标准对话消息列表
 def _batch_messages(system_prompt: str, user_text: str) -> list[dict]:
     """把单条评测 case 的用户文本包装成 messages。"""
     messages = []
@@ -25,7 +26,7 @@ def _batch_messages(system_prompt: str, user_text: str) -> list[dict]:
     messages.append({"role": "user", "content": user_text})
     return messages
 
-
+# 读取测试用例里「标准答案工具调用」
 def _expected_calls(case: dict) -> list[dict]:
     """读取评测样例中的期望工具调用。"""
     expected = case.get("expected_tool_calls", case.get("expected"))
@@ -35,7 +36,7 @@ def _expected_calls(case: dict) -> list[dict]:
         return [item for item in expected if isinstance(item, dict)]
     return []
 
-
+# 比较工具参数是否匹配；exact=False 时允许 predicted 多带参数
 def _args_match(expected_args: dict, predicted_args: dict, exact: bool) -> bool:
     """比较工具参数是否匹配；exact=False 时允许 predicted 多带参数。"""
     if not isinstance(expected_args, dict) or not isinstance(predicted_args, dict):
@@ -47,7 +48,7 @@ def _args_match(expected_args: dict, predicted_args: dict, exact: bool) -> bool:
             return False
     return True
 
-
+# 工具调用匹配
 def _match_expected_tool_calls(expected_calls: list[dict], predicted_calls: list[dict], exact_args: bool) -> dict:
     """逐个匹配 expected 和 predicted tool calls，并返回匹配明细。"""
     matched_indexes = set()
@@ -83,26 +84,26 @@ def _match_expected_tool_calls(expected_calls: list[dict], predicted_calls: list
         "matches": matches,
     }
 
-
+# 计算有效值平均值
 def _average_number(values: list[int | float | None]) -> float | None:
     clean = [float(value) for value in values if isinstance(value, (int, float))]
     if not clean:
         return None
     return round(sum(clean) / len(clean), 3)
 
-
+# 计算比率 / 成功率，保留 4 位小数
 def _rate(count: int, total: int) -> float:
     return round(count / total, 4) if total else 0.0
 
-
+# 提取标准答案所有工具名称
 def _expected_tool_names(expected_calls: list[dict]) -> list[str]:
     return [str(item.get("name")) for item in expected_calls if isinstance(item.get("name"), str)]
 
-
+# 提取模型预测输出所有工具名称
 def _predicted_tool_names(predicted_calls: list[dict]) -> list[str]:
     return [str(item.get("name")) for item in predicted_calls if isinstance(item.get("name"), str)]
 
-
+# 仅工具名匹配成功判定
 def _tool_name_success(expected_calls: list[dict], predicted_calls: list[dict], has_final_content: bool) -> bool:
     expected_names = _expected_tool_names(expected_calls)
     predicted_names = _predicted_tool_names(predicted_calls)
@@ -115,7 +116,7 @@ def _tool_name_success(expected_calls: list[dict], predicted_calls: list[dict], 
         remaining.remove(name)
     return True
 
-
+# 预期所有工具名必须全部出现，数量一一对应，模型多输出工具不扣分
 def _tool_call_success(expected_calls: list[dict], predicted_calls: list[dict], has_final_content: bool, exact_args: bool) -> tuple[bool, dict]:
     if not expected_calls:
         match = {
@@ -129,7 +130,7 @@ def _tool_call_success(expected_calls: list[dict], predicted_calls: list[dict], 
     match = _match_expected_tool_calls(expected_calls, predicted_calls, exact_args)
     return bool(match["all_expected_matched"]), match
 
-
+# 提取模型输出消息的核心特征
 def _prediction_signature(ai_message: dict) -> dict:
     return {
         "content_present": bool(ai_message.get("content", "").strip()),

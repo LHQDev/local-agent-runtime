@@ -11,13 +11,15 @@ from common.io_utils import read_json, write_json
 def _project_root() -> Path:
     return Path(__file__).resolve().parents[1]
 
-
+# 入口函数，封装完整规划执行全流程，接收输入文件、输出目录、生成长度限制，返回完整运行结果字典。
 def run_plan_and_execute_demo(input_path: Path, output_dir: Path, max_new_tokens: int = 96) -> dict:
     root = _project_root()
     output_dir.mkdir(parents=True, exist_ok=True)
     payload = read_json(input_path)
     original_plan = payload["plan"]
+    # 读取模型配置 model.yaml，给每个任务匹配可用模型、算力资源
     selected_plan = _select_resources_for_plan(original_plan, root / "configs" / "model.yaml")
+    # 步骤2：执行全部规划任务（核心执行逻辑）
     task_results = execute_plan(
         selected_plan,
         output_dir=output_dir / "tasks",
@@ -26,6 +28,7 @@ def run_plan_and_execute_demo(input_path: Path, output_dir: Path, max_new_tokens
         expert_config_path=root / "configs" / "expert_models.yaml",
         max_new_tokens=max_new_tokens,
     )
+    # 步骤3：基于所有任务执行结果，生成最终回复
     final_response = rule_based_final_response(str(payload.get("user_request", "")), task_results)
     result = {
         "user_request": payload.get("user_request", ""),
@@ -38,7 +41,7 @@ def run_plan_and_execute_demo(input_path: Path, output_dir: Path, max_new_tokens
     write_json(result, output_dir / "plan_demo_result.json")
     return result
 
-
+# 命令行参数构建 
 def build_parser() -> argparse.ArgumentParser:
     root = _project_root()
     parser = argparse.ArgumentParser(description="Run a compact plan-and-execute demo.")
@@ -50,6 +53,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    # 调用核心执行函数
     result = run_plan_and_execute_demo(Path(args.input), Path(args.outdir), args.max_new_tokens)
     print(
         json.dumps(

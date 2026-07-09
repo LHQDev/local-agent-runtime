@@ -7,12 +7,12 @@
   "cases": [
     {
       "id": "read_local_document",
-      "user": "Please read docs/agent_intro.txt before answering.",
+      "user": "Please read b4_file/agent_intro.txt before answering.",
       "expected_tool_calls": [
         {
           "name": "file_reader",
           "args": {
-            "path": "docs/agent_intro.txt"
+            "path": "b4_file/agent_intro.txt"
           }
         }
       ]
@@ -31,12 +31,12 @@
     },
     {
       "id": "read_and_calculate",
-      "user": "Please read docs/agent_intro.txt and calculate 23 * 17 + 9. Use both results later.",
+      "user": "Please read b4_file/agent_intro.txt and calculate 23 * 17 + 9. Use both results later.",
       "expected_tool_calls": [
         {
           "name": "file_reader",
           "args": {
-            "path": "docs/agent_intro.txt"
+            "path": "b4_file/agent_intro.txt"
           }
         },
         {
@@ -184,7 +184,7 @@
     },
     {
       "id": "read_and_search_independent",
-      "user": "Read docs/agent_intro.txt and also search local files for resource selection. These two checks are independent.",
+      "user": "Read b4_file/agent_intro.txt and also search local files for resource selection. These two checks are independent.",
       "expected_tool_calls": [
         {
           "name": "file_reader",
@@ -198,7 +198,7 @@
     },
     {
       "id": "calculate_and_read_independent",
-      "user": "Read docs/agent_intro.txt and calculate 144 / 12. These can be done independently before answering.",
+      "user": "Read b4_file/agent_intro.txt and calculate 144 / 12. These can be done independently before answering.",
       "expected_tool_calls": [
         {
           "name": "file_reader",

@@ -5,6 +5,6 @@
   },
   {
     "role": "user",
-    "content": "Read b4_file/base.md, analyze tables/results.csv with numeric statistics, and calculate (88 + 92 + 79) / 3. Use all three results later."
+    "content": "Read b4_file/base.md, analyze b4_file/results.csv with numeric statistics, and calculate (88 + 92 + 79) / 3. Use all three results later."
   }
 ]

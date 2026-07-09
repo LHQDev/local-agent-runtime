@@ -61,7 +61,7 @@ def _norm_text(value: Any) -> str:
     """Normalize small task/tool strings for lightweight routing."""
     return str(value or "").strip().lower()
 
-
+ # 拼接多段清洗后的文本，空字符串自动过滤
 def _task_search_text(task: dict) -> str:
     args = task.get("args", {}) if isinstance(task.get("args"), dict) else {}
     return " ".join(
@@ -78,7 +78,7 @@ def _task_search_text(task: dict) -> str:
         if part
     )
 
-
+# 根据配置文件、指定工具集名称，筛选并返回当前可用的合法工具名称列表。
 def _configured_tool_names(tools_config: str | Path | None, config_path: Path, toolset: str | None) -> list[str]:
     """Return available B3 tool names for the selected toolset."""
     config_file = Path(tools_config).resolve() if tools_config else _default_tools_config(config_path)
@@ -97,7 +97,7 @@ def _configured_tool_names(tools_config: str | Path | None, config_path: Path, t
         return []
     return [str(name) for name in names if isinstance(name, str) and name in tools]
 
-
+# 给单个工具打分，衡量该工具和当前任务的匹配度，用于 Agent 工具选择排序。
 def _score_tool_for_task(tool_name: str, task: dict, hinted_tools: list[str]) -> tuple[int, list[str]]:
     """Score a B3 tool candidate against a planned task."""
     score = 0
@@ -213,7 +213,7 @@ def _rank_tool_candidates(task: dict, available_tools: list[str]) -> list[dict]:
         ranked.append({"name": tool_name, "score": score, "reasons": reasons, "available": True})
     return sorted(ranked, key=lambda item: item["score"], reverse=True)
 
-
+#  按匹配分降序排序，输出有序工具候选列表，给 Agent 选择最优工具。
 def _rank_model_candidates(task: dict, expert_models: dict) -> list[dict]:
     ranked = []
     for model_key, entry in expert_models.items():
@@ -271,15 +271,15 @@ def _task_matches_model(task: dict, model_entry: dict) -> bool:
         return any(keyword in task_name for keyword in ("summarize", "summary", "translate", "classify", "rewrite", "extract", "text", "intent", "field", "总结", "摘要", "翻译", "分类", "改写", "抽取"))
     return any(tool in task_types for tool in task_tools)
 
-
+# 专家模型选择链路的顶层入口函数
 def _select_resources_for_plan(
     plan: dict,
     config_path: Path,
     tools_config: str | Path | None = None,
     toolset: str | None = None,
 ) -> dict:
-    """为 plan 中的每个 task 填充 selected_tool / selected_model。
-
+    """
+    为 plan 中的每个 task 填充 selected_tool / selected_model。
     资源选择采用轻量打分：
     - planner 给出的 task_tools 只是提示，不再无条件选择第一个
     - 根据任务名、参数、文件后缀和必填参数完整度选择真实 B3 工具
@@ -363,7 +363,8 @@ def _plan_to_text(plan: dict) -> str:
 
 
 def _inject_plan_messages(messages: list[dict], plan: dict) -> list[dict]:
-    """把计划作为额外 system 指令注入到消息中。
+    """
+    把计划作为额外 system 指令注入到消息中。
 
     这是早期 plan guidance 路径保留下来的 helper，目前主流程主要使用
     execute_plan 后的 task_results_as_messages。
@@ -434,13 +435,14 @@ def _task_prompt(task: dict[str, Any]) -> str:
         return f"Task: {task.get('task')}\nText: {args['text']}"
     return f"Task: {task.get('task')}\nArgs: {json.dumps(args, ensure_ascii=False)}"
 
-
+# 专家模型任务独立执行器
 def run_expert_task(
     task: dict[str, Any],
     config_path: str | Path | None = None,
     max_new_tokens: int = 128,
 ) -> dict[str, Any]:
-    """执行一个专家模型 task，并封装为 TaskExecutionResult。
+    """
+    执行一个专家模型 task，并封装为 TaskExecutionResult。
 
     这里是真实加载 transformers 模型的路径；如果本机模型或 torch 环境不可用，
     错误会被捕获进 result["error"]，不会让整个 plan 执行崩掉。
@@ -456,6 +458,7 @@ def run_expert_task(
     dependencies = [str(item) for item in dependencies]
 
     try:
+        # 加载选定模型
         if not selected_model:
             raise ValueError("task has no selected_model; run tool execution instead")
         entry = find_expert_model(str(selected_model), config_path)
@@ -525,7 +528,8 @@ def run_expert_task(
 
 
 def generate_final_response(user_request: str, task_results: list[dict]) -> dict:
-    """规则版最终回答生成。
+    """
+    规则版最终回答生成。
 
     mock 模式和模型合成失败时会走这里，用 task_results 中最后一个有效输出拼最终回答。
     """
@@ -558,7 +562,8 @@ def get_nested(data: Any, dotted_path: str) -> Any:
 
 
 def resolve_value(value: Any, results_by_task_id: dict[str, dict]) -> Any:
-    """解析 task args 中引用前序任务输出的占位符。
+    """
+    解析 task args 中引用前序任务输出的占位符。
 
     支持形如 {{task_001.output.field}} 的字符串，也支持 list/dict 递归解析。
     """
@@ -594,6 +599,88 @@ def dependencies_succeeded(task: dict, results_by_task_id: dict[str, dict]) -> b
         return False
     return all(dep in results_by_task_id and results_by_task_id[dep].get("status") == "success" for dep in dependencies)
 
+
+def topological_sort_tasks(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """按依赖关系对规划任务排序"""
+    if not isinstance(tasks, list):
+        raise ValueError("tasks must be a list")
+
+    task_by_id: dict[str, dict[str, Any]] = {}
+    original_order: dict[str, int] = {}
+
+    for index, task in enumerate(tasks):
+        if not isinstance(task, dict):
+            raise ValueError(f"task at index {index} must be an object")
+
+        task_id = task.get("id")
+        if not isinstance(task_id, str) or not task_id.strip():
+            raise ValueError(f"task at index {index} is missing a valid id")
+
+        task_id = task_id.strip()
+        if task_id in task_by_id:
+            raise ValueError(f"duplicate task id: {task_id}")
+
+        task_by_id[task_id] = task
+        original_order[task_id] = index
+
+    dependencies_by_id: dict[str, list[str]] = {}
+
+    for task_id, task in task_by_id.items():
+        raw_dependencies = task.get("dependencies", [])
+        if raw_dependencies is None:
+            raw_dependencies = []
+
+        if not isinstance(raw_dependencies, list):
+            raise ValueError(f"dependencies of task {task_id} must be a list")
+
+        dependencies: list[str] = []
+        for dep in raw_dependencies:
+            if not isinstance(dep, str) or not dep.strip():
+                raise ValueError(f"dependency of task {task_id} must be a non-empty string")
+
+            dep_id = dep.strip()
+            if dep_id == task_id:
+                raise ValueError(f"task {task_id} cannot depend on itself")
+
+            if dep_id not in task_by_id:
+                raise ValueError(f"task {task_id} depends on missing task id: {dep_id}")
+
+            dependencies.append(dep_id)
+
+        dependencies_by_id[task_id] = dependencies
+
+    sorted_task_ids: list[str] = []
+    state: dict[str, str] = {}
+    visiting_stack: list[str] = []
+
+    def visit(task_id: str) -> None:
+        current_state = state.get(task_id)
+
+        if current_state == "done":
+            return
+
+        if current_state == "visiting":
+            cycle_start = visiting_stack.index(task_id)
+            cycle = visiting_stack[cycle_start:] + [task_id]
+            raise ValueError(f"circular task dependencies detected: {' -> '.join(cycle)}")
+
+        state[task_id] = "visiting"
+        visiting_stack.append(task_id)
+
+        dependencies = dependencies_by_id.get(task_id, [])
+        dependencies = sorted(dependencies, key=lambda dep_id: original_order[dep_id])
+
+        for dep_id in dependencies:
+            visit(dep_id)
+
+        visiting_stack.pop()
+        state[task_id] = "done"
+        sorted_task_ids.append(task_id)
+
+    for task_id in sorted(task_by_id, key=lambda item: original_order[item]):
+        visit(task_id)
+
+    return [deepcopy(task_by_id[task_id]) for task_id in sorted_task_ids]
 
 def dependency_result(task: dict, reason: str) -> dict:
     """当依赖未满足时，生成 skipped 状态的 TaskExecutionResult。"""
@@ -662,7 +749,8 @@ def run_tool_task_via_b3(
     tools_config: str | Path,
     toolset: str | None,
 ) -> dict:
-    """执行工具型 task。
+    """
+    执行工具型 task。
 
     这里不直接调用 skill，而是复用 B3 的 execute_tool_calls，
     保持 tool schema、参数修复、日志和缓存行为都与主工具层一致。
@@ -699,7 +787,8 @@ def execute_plan(
     expert_config_path: str | Path | None = None,
     max_new_tokens: int = 96,
 ) -> list[dict]:
-    """按顺序执行一个已经完成资源选择的 plan。
+    """
+    按顺序执行一个已经完成资源选择的 plan。
 
     每个 task 有两条执行路径：
     - selected_model 非空：走专家模型
@@ -788,7 +877,8 @@ def _is_meta_task(task: dict) -> bool:
 
 
 def _normalize_plan(plan: dict) -> dict:
-    """压缩明显过度规划的 plan。
+    """
+    压缩明显过度规划的 plan。
 
     模型偶尔会把“最终回答、返回 JSON、结束流程”也写成 task。
     这些 task 不对应真实工具或专家模型，执行它们只会拉长 JSON 并增加截断概率。
@@ -840,7 +930,8 @@ def _generate_plan(
     tools_schema: list[dict],
     mode: str,
 ) -> tuple[dict, str | None, dict | None]:
-    """生成 plan。
+    """
+    生成 plan。
 
     mock 模式直接规则生成；prompt_json 模式调用模型生成，解析失败时 fallback 到 mock plan。
     返回值中的 error 只表示 plan 解析是否 fallback，不一定表示整体失败。
@@ -879,7 +970,8 @@ def _synthesize_final_ai_message(
     mode: str,
     schema_passing: str,
 ) -> tuple[dict, str | None, dict | None, dict]:
-    """把执行结果合成最终 AIMessage。
+    """
+    把执行结果合成最终 AIMessage。
 
     mock 模式直接用规则答案；prompt_json 模式会再调用一次本地模型做总结。
     如果最终总结模型输出解析失败，会 fallback 到规则答案。

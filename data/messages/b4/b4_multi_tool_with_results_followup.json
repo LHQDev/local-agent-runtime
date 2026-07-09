@@ -23,7 +23,7 @@
         "id": "call_table_002",
         "name": "table_analyzer",
         "args": {
-          "path": "tables/results.csv",
+          "path": "b4_file/results.csv",
           "max_rows_preview": 5,
           "describe": true
         }
@@ -48,7 +48,7 @@
     "role": "tool",
     "tool_call_id": "call_table_002",
     "name": "table_analyzer",
-    "content": "{\"skill_name\":\"table_analyzer\",\"status\":\"success\",\"input\":{\"path\":\"tables/results.csv\",\"max_rows_preview\":5,\"describe\":true},\"output\":{\"num_rows\":3,\"num_columns\":3,\"columns\":[\"name\",\"score\",\"latency_ms\"],\"preview\":[{\"name\":\"case_a\",\"score\":\"0.82\",\"latency_ms\":\"120\"},{\"name\":\"case_b\",\"score\":\"0.91\",\"latency_ms\":\"98\"},{\"name\":\"case_c\",\"score\":\"0.76\",\"latency_ms\":\"143\"}],\"describe\":{\"score\":{\"count\":3,\"mean\":0.83,\"min\":0.76,\"max\":0.91},\"latency_ms\":{\"count\":3,\"mean\":120.333,\"min\":98,\"max\":143}}},\"error\":null,\"latency_ms\":2.0}",
+    "content": "{\"skill_name\":\"table_analyzer\",\"status\":\"success\",\"input\":{\"path\":\"b4_file/results.csv\",\"max_rows_preview\":5,\"describe\":true},\"output\":{\"num_rows\":3,\"num_columns\":3,\"columns\":[\"name\",\"score\",\"latency_ms\"],\"preview\":[{\"name\":\"case_a\",\"score\":\"0.82\",\"latency_ms\":\"120\"},{\"name\":\"case_b\",\"score\":\"0.91\",\"latency_ms\":\"98\"},{\"name\":\"case_c\",\"score\":\"0.76\",\"latency_ms\":\"143\"}],\"describe\":{\"score\":{\"count\":3,\"mean\":0.83,\"min\":0.76,\"max\":0.91},\"latency_ms\":{\"count\":3,\"mean\":120.333,\"min\":98,\"max\":143}}},\"error\":null,\"latency_ms\":2.0}",
     "status": "success"
   },
   {

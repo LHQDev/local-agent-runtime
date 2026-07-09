@@ -5,6 +5,6 @@
   },
   {
     "role": "user",
-    "content": "Read the PDF b4_file/document_reader_demo.pdf and analyze the CSV tables/results.csv. These two checks are independent, so request both tools before answering."
+    "content": "Read the PDF b4_file/document_reader_demo.pdf and analyze the CSV b4_file/results.csv. These two checks are independent, so request both tools before answering."
   }
 ]

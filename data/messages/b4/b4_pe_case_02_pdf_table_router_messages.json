@@ -5,6 +5,6 @@
   },
   {
     "role": "user",
-    "content": "请读取路径 b4_file/document_reader_demo.pdf ，并分析路径 tables/results.csv 的行列和数值统计。最后用中文给出一个合并结论。"
+    "content": "请读取路径 b4_file/document_reader_demo.pdf ，并分析路径 b4_file/results.csv 的行列和数值统计。最后用中文给出一个合并结论。"
   }
 ]
