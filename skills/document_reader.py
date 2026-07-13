@@ -98,6 +98,8 @@ def _read_pptx(source: Path) -> tuple[str, dict, list[str]]:
 
 
 def _decode_pdf_bytes(value: bytes) -> str:
+    # PDF 文本对象里的原始字节不一定都是 UTF-8：
+    # 有些会带 UTF-16 BOM，有些是单字节编码，所以这里按常见顺序依次尝试解码。
     if value.startswith(b"\xfe\xff"):
         return value[2:].decode("utf-16-be", errors="replace")
     if value.startswith(b"\xff\xfe"):
@@ -109,6 +111,8 @@ def _decode_pdf_bytes(value: bytes) -> str:
 
 
 def _decode_pdf_literal(value: bytes) -> str:
+    # 解析 PDF 的 literal string，也就是类似 "(hello\\nworld)" 这种文本对象。
+    # 这类字符串内部可能包含反斜杠转义、八进制转义，甚至跨行续接。
     result = bytearray()
     index = 0
     while index < len(value):
@@ -132,6 +136,7 @@ def _decode_pdf_literal(value: bytes) -> str:
             ord("\\"): ord("\\"),
         }
         if escaped in escapes:
+            # 处理 \n \r \t \( \) \\ 这类标准 PDF 字符串转义。
             result.append(escapes[escaped])
             index += 1
         elif 48 <= escaped <= 55:
@@ -143,18 +148,22 @@ def _decode_pdf_literal(value: bytes) -> str:
                 index += 1
             result.append(int(digits, 8) & 0xFF)
         elif escaped in {ord("\n"), ord("\r")}:
+            # 反斜杠后直接接换行，表示当前字符串在 PDF 源里续到下一行。
             index += 1
             if escaped == ord("\r") and index < len(value) and value[index] == ord("\n"):
                 index += 1
         else:
+            # 未知转义按原字符回退，尽量保留信息而不是直接失败。
             result.append(escaped)
             index += 1
     return _decode_pdf_bytes(bytes(result))
 
 
 def _decode_pdf_hex(value: bytes) -> str:
+    # 解析 PDF 的十六进制字符串，例如 <00480069> 这种写法。
     cleaned = re.sub(rb"\s+", b"", value)
     if len(cleaned) % 2:
+        # PDF 规范允许奇数长度十六进制串，通常补 0 再解码。
         cleaned += b"0"
     try:
         return _decode_pdf_bytes(bytes.fromhex(cleaned.decode("ascii")))
@@ -167,12 +176,17 @@ def _pdf_strings(payload: bytes) -> list[str]:
     literal_pattern = rb"\((?:\\.|[^\\()])*\)"
     hex_pattern = rb"<([0-9A-Fa-f\s]+)>"
     # 匹配常见 PDF 文本绘制指令，把字面量字符串和十六进制字符串都尽量提取出来。
+    # 这里主要覆盖三类常见写法：
+    # 1. "(text) Tj"       单个字符串直接绘制
+    # 2. "[(a) 120 (b)] TJ" 字符串数组绘制，中间数字常用于字距调整
+    # 3. "<0041> Tj"       十六进制字符串绘制
     for match in re.finditer(literal_pattern + rb"\s*(?:Tj|'|\")", payload, flags=re.DOTALL):
         literal = match.group(0)
         strings.append(_decode_pdf_literal(literal[1 : literal.rfind(b")")]))
     for array_match in re.finditer(rb"\[(.*?)\]\s*TJ", payload, flags=re.DOTALL):
         array_payload = array_match.group(1)
         parts = []
+        # TJ 数组里既可能有字符串，也可能夹杂数字；数字不是文本内容，这里忽略。
         for literal in re.finditer(literal_pattern, array_payload, flags=re.DOTALL):
             parts.append(_decode_pdf_literal(literal.group(0)[1:-1]))
         for hex_string in re.finditer(hex_pattern, array_payload, flags=re.DOTALL):
@@ -188,11 +202,14 @@ def _pdf_streams(raw: bytes) -> tuple[list[bytes], list[str]]:
     streams = []
     warnings: list[str] = []
     unsupported_filters: set[str] = set()
+    # PDF 页面正文通常藏在 stream/endstream 对象里，所以先把所有流对象扫出来。
     for match in re.finditer(rb"stream(?:\r\n|\n|\r)(.*?)\r?\nendstream", raw, flags=re.DOTALL):
+        # 流前面的对象字典通常描述了过滤器、对象类型等元信息。
         prefix = raw[max(0, match.start() - 2048) : match.start()]
         dictionary_start = prefix.rfind(b"<<")
         dictionary = prefix[dictionary_start:] if dictionary_start >= 0 else prefix
         if b"/Subtype" in dictionary and b"/Image" in dictionary:
+            # 图片流不包含可复制文本，直接跳过。
             continue
         payload = match.group(1)
         if b"/FlateDecode" in dictionary:
@@ -203,6 +220,8 @@ def _pdf_streams(raw: bytes) -> tuple[list[bytes], list[str]]:
                 warnings.append("skipped a FlateDecode stream that could not be decompressed")
                 continue
         elif b"/Filter" in dictionary:
+            # 遇到其他过滤器先保守跳过，并把过滤器名记进 warning。
+            # 这样不会假装“解析成功”，上层也能知道为何内容可能不完整。
             filter_match = re.search(rb"/Filter\s*/([A-Za-z0-9]+)", dictionary)
             if filter_match:
                 unsupported_filters.add(filter_match.group(1).decode("ascii", errors="replace"))
@@ -214,6 +233,8 @@ def _pdf_streams(raw: bytes) -> tuple[list[bytes], list[str]]:
 
 
 def _read_pdf(source: Path) -> tuple[str, dict, list[str]]:
+    # 这里没有依赖重量级 PDF 库，而是做一个“够用的轻量提取器”：
+    # 先找文本流，再从流里的常见绘制指令中抽字符串。
     raw = source.read_bytes()
     streams, warnings = _pdf_streams(raw)
     chunks: list[str] = []
@@ -223,6 +244,7 @@ def _read_pdf(source: Path) -> tuple[str, dict, list[str]]:
     if not text.strip():
         # 扫描版 PDF 往往只有图片没有可复制文字，这里返回告警而不是直接报错。
         warnings.append("no extractable PDF text was found; scanned PDFs or custom font encodings may need OCR")
+    # 页数用对象标记做一个近似统计，足够用于返回基础 metadata。
     page_count = len(re.findall(rb"/Type\s*/Page\b", raw))
     return text, {"page_count": page_count, "stream_count": len(streams)}, warnings
 

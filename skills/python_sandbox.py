@@ -68,6 +68,7 @@ safe_builtins = {
     "tuple": tuple,
     "zip": zip,
 }
+
 namespace = {
     "__builtins__": safe_builtins,
     "math": math,
