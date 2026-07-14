@@ -131,12 +131,11 @@ SCENARIOS = [
 SCENARIO_BY_ID = {item["id"]: item for item in SCENARIOS}
 
 COMPRESSION_EXTRA_TURNS = [
-    {"user_input": "继续用一句话概括刚才的工具调用流程。"},
-    {"user_input": "再说明 B1 在这个流程里没有直接做什么。"},
-    {"user_input": "把前面的回答压缩成两条验收要点。"},
-    {"user_input": "最后说明 trace.json 为什么重要。"},
+    {"user_input": "继续用一句话概括刚才的搜索结果和它对这次出游安排的帮助。"},
+    {"user_input": "再说明这次出游中，哪些安排是必须提前准备的，哪些可以根据当天情况调整。"},
+    {"user_input": "把前面的内容压缩成两条适合和家人讨论的出游建议。"},
+    {"user_input": "最后说明如果预算不超过 300 元，应该优先控制哪些开销。"},
 ]
-
 
 def with_compression_turns(turns: list[dict]) -> list[dict]:
     merged = list(turns)

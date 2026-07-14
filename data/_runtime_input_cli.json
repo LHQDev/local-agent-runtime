@@ -1,0 +1,13 @@
+{
+  "conversation_id": "conv_weekend_trip_001",
+  "user_input": "我们的出游计划是什么？",
+  "system_prompt_path": "../prompts/local_tool_agent.txt",
+  "selected_memory_ids": [
+    "mem_conversation_conv_weekend_trip_001"
+  ],
+  "use_global_memory": false,
+  "toolset": "basic_tools",
+  "max_turns": 3,
+  "save_memory": "none",
+  "cli_mode": true
+}
