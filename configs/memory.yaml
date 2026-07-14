@@ -1,5 +1,5 @@
 memory:
-  root_dir: ../memory_keyword_football
+  root_dir: ../memory
   global_memory_dir: global
   conversation_memory_dir: conversations
   index_path: memory_index.json
@@ -20,7 +20,7 @@ memory:
   compression:
     enabled: true
     method: llm
-    max_doc_chars: 1600
+    max_doc_chars: 2500
     max_answer_chars: 600
     max_messages: 8
     max_message_chars: 260

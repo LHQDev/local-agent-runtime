@@ -39,5 +39,15 @@
     "conversation_id": "conv_long_001",
     "created_at": "2026-06-27T13:49:29+08:00",
     "updated_at": "2026-06-27T13:59:26+08:00"
+  },
+  "mem_conversation_conv_weekend_trip_001": {
+    "memory_id": "mem_conversation_conv_weekend_trip_001",
+    "memory_type": "conversation",
+    "title": "Conversation conv_weekend_trip_001",
+    "summary": "搜索到 docs/trip_budget_notes.txt 文件，该文件提供了关于周末出游预算的详细笔记，强调交通、食物、零食和应急费用的控制。这对本次出游有帮助，可以进一步细化预算分配，确保300元总预算的合理执行，并补充应急资金规划，避免临时开销超出预期。",
+    "path": "conversations/conv_weekend_trip_001.md",
+    "conversation_id": "conv_weekend_trip_001",
+    "created_at": "2026-07-13T17:32:12+08:00",
+    "updated_at": "2026-07-13T20:16:54+08:00"
   }
 }

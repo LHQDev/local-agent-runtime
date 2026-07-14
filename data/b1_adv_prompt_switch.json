@@ -1,16 +1,21 @@
 {
-  "conversation_id": "conv_switch_001",
-  "user_input": "帮我用 calculator 算一下 256 * 128 的结果。",
+  "conversation_id": "conv_prompt_switch_trip_001",
+  "user_input": "请阅读 docs/weekend_trip_plan.txt，总结这份周末家庭出游计划的时间、预算和注意事项。",
   "system_prompt_path": "../prompts/local_tool_agent.txt",
   "selected_memory_ids": [],
   "use_global_memory": false,
   "toolset": "basic_tools",
-  "max_turns": 2,
+  "max_turns": 3,
   "save_memory": "none",
   "turns": [
-    {"user_input": "刚才的结果再除以 8 是多少？"}
+    {
+      "user_input": "刚才的分析如果要给家人看，请只保留最重要的结论。"
+    }
   ],
   "prompt_switches": [
-    {"after_user_turn": 1, "prompt_path": "../prompts/brief_agent.txt"}
+    {
+      "after_user_turn": 1,
+      "prompt_path": "../prompts/brief_agent.txt"
+    }
   ]
 }

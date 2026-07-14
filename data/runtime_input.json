@@ -1,9 +1,9 @@
 {
-  "conversation_id": "conv_001",
-  "user_input": "帮我阅读 docs/agent_intro.txt，总结三条中文要点。",
+  "conversation_id": "conv_weekend_trip_001",
+  "user_input": "请阅读 docs/weekend_trip_plan.txt，总结三条中文要点，重点说明出游安排、预算和注意事项。",
   "system_prompt_path": "../prompts/local_tool_agent.txt",
-  "selected_memory_ids": ["mem_conversation_conv_000"],
-  "use_global_memory": true,
+  "selected_memory_ids": [],
+  "use_global_memory": false,
   "toolset": "basic_tools",
   "max_turns": 3,
   "save_memory": "conversation"

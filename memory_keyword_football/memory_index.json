@@ -87,5 +87,15 @@
     "conversation_id": "worldcup_global_rules_001",
     "created_at": "2026-07-08T12:47:44+08:00",
     "updated_at": "2026-07-08T12:55:39+08:00"
+  },
+  "mem_conversation_conv_001": {
+    "memory_id": "mem_conversation_conv_001",
+    "memory_type": "conversation",
+    "title": "Conversation conv_001",
+    "summary": "1. Agent 是一种能围绕用户目标进行感知、决策和行动的软件系统，会维护消息历史并根据上下文判断是否需要调用工具，将工具结果重新放入对话上下文继续推理。\n\n2. B1 Agent Runtime 是执行流程的调度中心，负责读取用户输入、系统提示词和工具配置，通过 B3 执行工具、B4 生成回答、B5 管理记忆，并支持多轮对话、断点续跑、历史压缩等进阶能力。\n\n3. 项目通过 messages.",
+    "path": "conversations/conv_001.md",
+    "conversation_id": "conv_001",
+    "created_at": "2026-07-08T20:48:44+08:00",
+    "updated_at": "2026-07-08T20:48:44+08:00"
   }
 }
