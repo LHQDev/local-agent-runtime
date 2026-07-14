@@ -23,6 +23,7 @@ import json
 import sys
 import urllib.request
 
+# 主进程把请求参数序列化后通过 stdin 传进来，子进程专门负责联网抓取 HTML。
 payload = json.loads(sys.stdin.read())
 request = urllib.request.Request(
     payload["url"],
@@ -34,6 +35,7 @@ request = urllib.request.Request(
 
 try:
     with urllib.request.urlopen(request, timeout=float(payload["timeout_seconds"])) as response:
+        # 只读取受限大小的 HTML，避免异常大的响应拖垮主流程。
         raw_html = response.read(int(payload["max_html_bytes"]) + 1)
     if len(raw_html) > int(payload["max_html_bytes"]):
         result = {
@@ -63,6 +65,7 @@ print(json.dumps(result, ensure_ascii=False))
 
 
 def _clean_html(value: str) -> str:
+    # 搜索结果里会混有 HTML 标签和实体，这里统一清洗成普通文本。
     text = TAG_PATTERN.sub("", value)
     text = html.unescape(text)
     return " ".join(text.split())
@@ -74,6 +77,7 @@ def _normalize_duckduckgo_url(url: str) -> str:
         decoded = "https:" + decoded
     parsed = urllib.parse.urlparse(decoded)
     query = urllib.parse.parse_qs(parsed.query)
+    # DuckDuckGo HTML 结果常把真实链接包在 uddg 参数里，这里把目标 URL 解出来。
     if "uddg" in query and query["uddg"]:
         return query["uddg"][0]
     return decoded
@@ -81,6 +85,7 @@ def _normalize_duckduckgo_url(url: str) -> str:
 
 def _parse_duckduckgo_results(raw_html: str, top_k: int) -> list[dict]:
     results = []
+    # 通过结果块正则逐段提取标题、链接和摘要，保持实现轻量、无额外依赖。
     for block_match in RESULT_BLOCK_PATTERN.finditer(raw_html):
         block = block_match.group(0)
         title_match = TITLE_PATTERN.search(block)
@@ -106,6 +111,7 @@ def _parse_duckduckgo_results(raw_html: str, top_k: int) -> list[dict]:
 
 def _mock_search(query: str, top_k: int, mock_results: list[dict]) -> dict:
     results = []
+    # 课堂测试或离线演示时可以直接注入固定结果，避免真实联网不稳定。
     for index, item in enumerate(mock_results[:top_k], start=1):
         if not isinstance(item, dict):
             raise ValueError("mock_results items must be objects")
@@ -136,6 +142,7 @@ def _fetch_search_html(url: str, timeout_seconds: float) -> str:
         "max_html_bytes": MAX_HTML_BYTES,
     }
     try:
+        # 联网请求放到独立子进程中执行，把超时和异常边界与主进程隔离开。
         completed = subprocess.run(
             [sys.executable, "-I", "-c", FETCH_RUNNER],
             input=json.dumps(payload, ensure_ascii=False),
@@ -150,6 +157,7 @@ def _fetch_search_html(url: str, timeout_seconds: float) -> str:
         message = completed.stderr.strip() or "web_search subprocess returned no output"
         raise RuntimeError(message)
     try:
+        # 子进程约定始终输出一个 JSON 包，这里统一拆包并映射成 Python 异常。
         result = json.loads(completed.stdout)
     except json.JSONDecodeError as exc:
         raise RuntimeError("web_search subprocess returned invalid JSON") from exc
@@ -189,6 +197,7 @@ def web_search(
             raise ValueError("mock_results must be an array")
         return _mock_search(query, top_k, mock_results)
 
+    # 真实联网模式下先编码查询词，再抓取 DuckDuckGo HTML 结果页并做轻量解析。
     encoded_query = urllib.parse.quote_plus(query)
     raw_html = _fetch_search_html(SEARCH_URL.format(query=encoded_query), float(timeout_seconds))
 

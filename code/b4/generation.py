@@ -8,7 +8,6 @@ from __future__ import annotations
 - 将模型原始输出解析成标准 AIMessage 或 plan
 - 本地 transformers 模型加载、prompt 组装和推理
 
-它不负责执行工具，也不负责执行 plan；执行逻辑在 planning.py。
 """
 
 import json
@@ -50,19 +49,19 @@ def _artifact_paths(artifact_dir: str | Path, stem: str | None) -> tuple[Path, P
         directory / "llm_run_log.jsonl",
     )
 
-
+# 计划输出路径
 def _plan_artifact_path(artifact_dir: str | Path, stem: str | None) -> Path:
     directory = Path(artifact_dir)
     prefix = f"{stem}_" if stem else ""
     return directory / f"{prefix}plan.json"
 
-
+# 对比报告
 def _schema_passing_artifact_path(artifact_dir: str | Path, stem: str | None) -> Path:
     directory = Path(artifact_dir)
     prefix = f"{stem}_" if stem else ""
     return directory / f"{prefix}schema_passing_report.json"
 
-
+# tools schema 抽取工具名
 def _tool_names_from_schema(tools_schema: list[dict]) -> list[str]:
     """从 OpenAI-style tools schema 中抽取工具名列表。"""
     names = []
@@ -73,7 +72,7 @@ def _tool_names_from_schema(tools_schema: list[dict]) -> list[str]:
                 names.append(function["name"])
     return names
 
-
+# 工具 Schema 完整字符串的字符总长度
 def _schema_text_chars(tools_schema: list[dict]) -> int:
     return len(json.dumps(tools_schema, ensure_ascii=False))
 
@@ -101,12 +100,17 @@ def _latest_user_text(messages: list[dict]) -> str:
             return message.get("content", "")
     return ""
 
-
+# 文本截断压缩工具
 def _shorten_text(text: str, max_chars: int = 180) -> str:
     normalized = re.sub(r"\s+", " ", text).strip()
     if len(normalized) <= max_chars:
         return normalized
     return normalized[: max_chars - 3] + "..."
+
+
+def _strip_trailing_newlines(raw_text: str) -> str:
+    """Remove newline characters that small models sometimes append after JSON."""
+    return raw_text.rstrip("\r\n")
 
 
 def _ensure_unique_tool_call_ids(tool_calls: list[dict]) -> None:
@@ -425,6 +429,7 @@ def _parse_model_output(raw_text: str) -> tuple[dict, dict]:
 
     正常路径是直接 json.loads；后面几个 fallback 是为了兼容小模型常见的格式漂移。
     """
+    raw_text = _strip_trailing_newlines(raw_text)
     try:
         candidate = json.loads(raw_text.strip())
     except json.JSONDecodeError as exc:
@@ -448,6 +453,7 @@ def _parse_plan_output(raw_text: str) -> dict:
     - 新格式：显式 tasks 数组
     - 旧格式：只有 steps/tool_names，由本函数补成 tasks
     """
+    raw_text = _strip_trailing_newlines(raw_text)
     candidate = json.loads(raw_text.strip())
     if not isinstance(candidate, dict):
         raise ValueError("plan output JSON must be an object")

@@ -31,6 +31,7 @@ from .generation import (
     _prompt_json_generate,
     _schema_passing_artifact_path,
     _schema_text_chars,
+    _strip_trailing_newlines,
     _tool_names_from_schema,
 )
 from .planning import (
@@ -82,16 +83,19 @@ def generate_ai_message(
     # 分支一：Plan-and-Execute。
     # 先让 B4 生成计划，再选择资源，然后执行任务，最后把任务结果合成最终回答。
     if planning == "plan_and_execute":
+        # 生成计划
         plan, plan_raw_text, plan_error = _generate_plan(config_path, config, messages, tools_schema, mode)
-        plan = _select_resources_for_plan(plan, config_path)
         execution_dir = Path(artifact_dir or "plan_execution")
         if artifact_stem:
             execution_dir = execution_dir / f"{artifact_stem}_plan_execution"
         resolved_tools_config = Path(tools_config).resolve() if tools_config else _default_tools_config(config_path)
         resolved_expert_config = Path(expert_config_path).resolve() if expert_config_path else config_path.parent / "expert_models.yaml"
+        # 选择资源
+        plan = _select_resources_for_plan(plan, config_path, resolved_tools_config, toolset)
         execution_config = config.get("plan_execution", {})
         if not isinstance(execution_config, dict):
             execution_config = {}
+        # 执行计划
         task_results = execute_plan(
             plan,
             execution_dir,
@@ -100,6 +104,7 @@ def generate_ai_message(
             expert_config_path=resolved_expert_config,
             max_new_tokens=int(execution_config.get("max_new_tokens", 128)),
         )
+        # 记录结果
         plan_record = {
             "planning": planning,
             "mode": mode,
@@ -161,6 +166,7 @@ def generate_ai_message(
     # 分支三：普通本地模型模式。
     # prompt_json_generate 只负责拿到模型原始文本；parse_model_output 负责转成 AIMessage。
     elif planning != "plan_and_execute" and mode == "prompt_json":
+        # 模型输出
         raw_text, schema_metadata = _prompt_json_generate(
             config_path,
             config,
@@ -168,6 +174,7 @@ def generate_ai_message(
             tools_schema,
             schema_passing,
         )
+        raw_text = _strip_trailing_newlines(raw_text)
         try:
             parsed_candidate, ai_message = _parse_model_output(raw_text)
             status = "success"
@@ -232,7 +239,7 @@ def generate_ai_message(
         "schema_metadata": schema_metadata,
     }
 
-
+# 对比两种 schema 传递方式。
 def compare_schema_passing_methods(
     model_config: str,
     messages: list[dict],

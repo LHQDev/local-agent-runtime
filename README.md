@@ -113,7 +113,7 @@ B2 的基础验收工具集包含 `calculator`、`file_reader`、`local_file_sea
 | local_file_search | `data/tool_inputs/tool_input_file_search.json` | `query`、`root_dir`、`file_types`、`top_k`。 | `tool_input_file_search_error.json` |
 | table_analyzer | `data/tool_inputs/tool_input_table_analyzer.json` | `path`：CSV/TSV 路径；`max_rows_preview`；`describe`。 | `tool_input_table_analyzer_error.json` |
 | format_converter | `data/tool_inputs/tool_input_format_converter.json` | `text`；`target_format`：`markdown` 或 `json`；可选 `output_filename`。 | `tool_input_format_converter_error.json` |
-| document_reader | `data/tool_inputs/tool_input_document_reader.json` | `path`：PDF/DOCX/PPTX 路径；`max_chars`：最大返回字符数。 | `tool_input_document_reader_error.json` |
+| document_reader | `data/tool_inputs/tool_input_document_reader.json` | `path`：PDF/DOCX/PPTX 路径；默认样例指向 `documents/8-王稳淞.pdf`，`max_chars`：最大返回字符数。 | `tool_input_document_reader_error.json` |
 | read_then_convert | `data/tool_inputs/tool_input_read_then_convert.json` | `path`、`target_format`、`max_chars`、`output_filename`。 | `tool_input_read_then_convert_error.json` |
 | python_sandbox | `data/tool_inputs/tool_input_python_sandbox.json` | `code`、`timeout_seconds`、`max_output_chars`。 | `tool_input_python_sandbox_error.json` |
 | python_unit_test_sandbox | `data/tool_inputs/tool_input_python_unit_test_sandbox.json` | `code`、`tests`、`timeout_seconds`、`max_output_chars`；每个测试包含 `expression` 和 `expected`。 | `tool_input_python_unit_test_sandbox_error.json` |
@@ -145,9 +145,9 @@ python b2_run_skill.py --skill web_search --input ../data/tool_inputs/tool_input
 
 ### 3.4 B2 扩展说明
 
-`local_file_search` 在基础文件检索能力上做了增强：会从查询语句中提取规范化关键词，按词频、路径命中和片段命中综合排序，并在结果中返回 `query_terms`、`line_number`、`matched_terms`、`score` 和 `snippet`。这样 B3/B1 调用搜索工具后，不只知道哪个文件命中，还能定位命中行和命中词，便于模型继续读取或引用局部内容。
+`local_file_search` 在基础文件检索能力上做了增强：会从查询语句中提取规范化关键词，按词频、路径命中和片段命中综合排序，并在结果中返回 `query_terms`、`line_number`、`matched_terms`、`score` 和 `snippet`。`data/docs/` 中补充了多份 `Agent 工具调用` 假数据，正常样例会返回多个候选文件，用于直观看出 score 的排序效果。这样 B3/B1 调用搜索工具后，不只知道哪个文件命中，还能定位命中行和命中词，便于模型继续读取或引用局部内容。
 
-`document_reader` 用于读取本地 PDF、DOCX 和 PPTX 文档文本。它保持和 `file_reader` 相同的路径安全边界，只允许读取配置的 `data_root` 内文件；DOCX/PPTX 通过解析 Office Open XML 中的文本节点实现，PDF 通过解析常见文本流实现，并在结果中返回 `file_type`、`metadata`、`warnings` 和 `truncated`，便于 Agent 判断是否需要继续分块或换用 OCR。
+`document_reader` 用于读取本地 PDF、DOCX 和 PPTX 文档文本。它保持和 `file_reader` 相同的路径安全边界，只允许读取配置的 `data_root` 内文件；DOCX/PPTX 通过解析 Office Open XML 中的文本节点实现，PDF 通过 PyMuPDF 提取，复杂样例 `documents/8-王稳淞.pdf` 也可以直接用于验证，并在结果中返回 `file_type`、`metadata`、`warnings` 和 `truncated`，便于 Agent 判断是否需要继续分块或换用 OCR。
 
 `read_then_convert` 是组合型 Skill，内部先调用 `file_reader` 读取本地 txt/md 文件，再调用 `format_converter` 把文本转换成 Markdown 或 JSON，并把转换结果写入输出目录。它用于验证 B2 工具函数可以被复用和编排，不需要在 Agent 层重复实现“读取后转换”的业务流程。
 
@@ -178,7 +178,7 @@ python b3_tool_layer.py --tools_config ../configs/tools.yaml --toolset extended_
 |---|---|---|
 | `outputs/B2_skills/calculator_result.json` | JSON 对象（SkillResult） | calculator 最近一次运行的输入、结果或错误、耗时。 |
 | `outputs/B2_skills/file_reader_result.json` | JSON 对象（SkillResult） | file_reader 最近一次运行结果；业务输出包含内容、字符数、来源和截断标志。 |
-| `outputs/B2_skills/local_file_search_result.json` | JSON 对象（SkillResult） | 文件搜索结果；包含查询词、路径、匹配分数、命中行、命中词和片段。 |
+| `outputs/B2_skills/local_file_search_result.json` | JSON 对象（SkillResult） | 文件搜索结果；正常样例返回多个候选，包含查询词、路径、匹配分数、命中行、命中词和片段。 |
 | `outputs/B2_skills/table_analyzer_result.json` | JSON 对象（SkillResult） | 表格行列数、列名、预览和数值列统计。 |
 | `outputs/B2_skills/format_converter_result.json` | JSON 对象（SkillResult） | 转换后的 Markdown 或 JSON 文本，以及生成文件路径。 |
 | `outputs/B2_skills/document_reader_result.json` | JSON 对象（SkillResult） | PDF/DOCX/PPTX 文档读取结果；包含正文、来源、文件类型、元数据、告警和截断标志。 |
@@ -416,10 +416,10 @@ B1 支持两种明确的执行模式：`fixture` 用于完全隔离的个人演�
 | `data/runtime_input.json` | file_reader 主线任务，读取 `docs/agent_intro.txt` 并总结三条中文要点。 |
 | `data/runtime_input_0.json` | 无工具倾向任务，验证模型直接回答。 |
 | `data/runtime_input_2.json` | calculator 任务。 |
-| `data/runtime_input_3.json` | local_file_search 任务。 |
+| `data/runtime_input_3.json` | local_file_search 多候选 score 排序任务。 |
 | `data/runtime_input_4.json` | table_analyzer 任务。 |
 | `data/runtime_input_5.json` | format_converter 任务。 |
-| `data/runtime_input_b2_document_reader.json` | B2 document_reader 端到端任务，读取 PDF 文档并总结要点。 |
+| `data/runtime_input_b2_document_reader.json` | B2 document_reader 端到端任务，读取 `documents/8-王稳淞.pdf` 并总结要点。 |
 | `data/runtime_input_b2_python_unit_test_sandbox.json` | B2 python_unit_test_sandbox 端到端任务，验证用户代码并总结通过/失败测试用例。 |
 | `data/runtime_input_b2_web_search.json` | B2 web_search 端到端任务，使用 mock 搜索结果验证 Agent 调用联网搜索 Skill 的链路。 |
 | `data/runtime_input_b5_auto_memory.json` | B5 自动检索 memory 集成任务，使用 `memory_retrieval_mode=vector` 自动召回相关记忆。 |

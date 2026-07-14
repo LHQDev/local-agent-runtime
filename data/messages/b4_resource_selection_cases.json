@@ -8,7 +8,7 @@
           {
             "id": "task_001",
             "task": "read_local_file",
-            "args": {"path": "docs/agent_intro.txt"},
+            "args": {"path": "b4_file/agent_intro.txt"},
             "dependencies": [],
             "task_tools": ["file_reader"]
           }

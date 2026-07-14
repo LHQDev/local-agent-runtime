@@ -31,6 +31,7 @@ from .generation import (
     _parse_plan_output,
     _prompt_json_generate,
     _prompt_json_generate_plan,
+    _strip_trailing_newlines,
     _task_name_from_tool,
 )
 
@@ -51,6 +52,193 @@ META_TASK_KEYWORDS = {
     "combine_results",
 }
 PSEUDO_MODEL_TOOLS = {"light_text_generation", "code_generation"}
+TEXT_FILE_EXTENSIONS = {".txt", ".md"}
+DOCUMENT_FILE_EXTENSIONS = {".pdf", ".docx", ".pptx"}
+TABLE_FILE_EXTENSIONS = {".csv", ".tsv"}
+
+
+def _norm_text(value: Any) -> str:
+    """Normalize small task/tool strings for lightweight routing."""
+    return str(value or "").strip().lower()
+
+ # 拼接多段清洗后的文本，空字符串自动过滤
+def _task_search_text(task: dict) -> str:
+    args = task.get("args", {}) if isinstance(task.get("args"), dict) else {}
+    return " ".join(
+        part
+        for part in [
+            _norm_text(task.get("task")),
+            _norm_text(task.get("description")),
+            _norm_text(args.get("path")),
+            _norm_text(args.get("query")),
+            _norm_text(args.get("expression")),
+            _norm_text(args.get("target_format")),
+            _norm_text(args.get("code")),
+        ]
+        if part
+    )
+
+# 根据配置文件、指定工具集名称，筛选并返回当前可用的合法工具名称列表。
+def _configured_tool_names(tools_config: str | Path | None, config_path: Path, toolset: str | None) -> list[str]:
+    """Return available B3 tool names for the selected toolset."""
+    config_file = Path(tools_config).resolve() if tools_config else _default_tools_config(config_path)
+    if not config_file.is_file():
+        return []
+    config = read_yaml(config_file)
+    if not isinstance(config, dict):
+        return []
+    toolsets = config.get("toolsets", {})
+    tools = config.get("tools", {})
+    if not isinstance(toolsets, dict) or not isinstance(tools, dict):
+        return []
+    selected_toolset = toolset or config.get("default_toolset")
+    names = toolsets.get(selected_toolset, [])
+    if not isinstance(names, list):
+        return []
+    return [str(name) for name in names if isinstance(name, str) and name in tools]
+
+# 给单个工具打分，衡量该工具和当前任务的匹配度，用于 Agent 工具选择排序。
+def _score_tool_for_task(tool_name: str, task: dict, hinted_tools: list[str]) -> tuple[int, list[str]]:
+    """Score a B3 tool candidate against a planned task."""
+    score = 0
+    reasons: list[str] = []
+    text = _task_search_text(task)
+    args = task.get("args", {}) if isinstance(task.get("args"), dict) else {}
+    path = _norm_text(args.get("path"))
+    suffix = Path(path).suffix.lower() if path else ""
+
+    if tool_name in hinted_tools:
+        score += 25
+        reasons.append("planner hinted this tool")
+
+    keyword_rules = {
+        "calculator": ["calculate", "arithmetic", "expression", "compute", "计算", "算"],
+        "file_reader": ["read_local_file", "read file", "markdown", "txt", "读取"],
+        "document_reader": ["document", "pdf", "docx", "pptx", "文档"],
+        "local_file_search": ["search", "find", "query", "检索", "搜索", "查找"],
+        "table_analyzer": ["table", "csv", "tsv", "analyze_table", "statistics", "表格", "统计"],
+        "format_converter": ["convert", "markdown", "json", "format", "转换"],
+        "read_then_convert": ["read_then_convert", "read and convert", "读取并转换"],
+        "python_sandbox": ["python", "run code", "execute code", "运行代码"],
+        "python_unit_test_sandbox": ["unit test", "unit_test", "pytest", "测试"],
+        "web_search": ["web", "internet", "online", "联网"],
+    }
+    hits = [keyword for keyword in keyword_rules.get(tool_name, []) if keyword in text]
+    if hits:
+        score += 12 + min(len(hits), 3) * 4
+        reasons.append(f"matched task keywords: {', '.join(hits[:3])}")
+
+    if tool_name == "calculator" and isinstance(args.get("expression"), str):
+        score += 35
+        reasons.append("has arithmetic expression")
+    elif tool_name == "local_file_search" and isinstance(args.get("query"), str):
+        score += 35
+        reasons.append("has search query")
+    elif tool_name == "format_converter" and isinstance(args.get("target_format"), str) and isinstance(args.get("text"), str):
+        score += 35
+        reasons.append("has text and target format")
+    elif tool_name == "read_then_convert" and path and isinstance(args.get("target_format"), str):
+        score += 35
+        reasons.append("has path and target format")
+    elif tool_name == "python_sandbox" and isinstance(args.get("code"), str):
+        score += 25
+        reasons.append("has code snippet")
+    elif tool_name == "python_unit_test_sandbox" and isinstance(args.get("code"), str) and isinstance(args.get("tests"), list):
+        score += 40
+        reasons.append("has code and tests")
+
+    if path:
+        if tool_name == "file_reader":
+            if suffix in TEXT_FILE_EXTENSIONS:
+                score += 40
+                reasons.append(f"text file extension {suffix}")
+            elif suffix in DOCUMENT_FILE_EXTENSIONS | TABLE_FILE_EXTENSIONS:
+                score -= 30
+                reasons.append(f"file_reader does not fit {suffix}")
+        elif tool_name == "document_reader":
+            if suffix in DOCUMENT_FILE_EXTENSIONS:
+                score += 45
+                reasons.append(f"document extension {suffix}")
+            elif suffix in TEXT_FILE_EXTENSIONS | TABLE_FILE_EXTENSIONS:
+                score -= 25
+                reasons.append(f"document_reader does not fit {suffix}")
+        elif tool_name == "table_analyzer":
+            if suffix in TABLE_FILE_EXTENSIONS:
+                score += 45
+                reasons.append(f"table extension {suffix}")
+            elif suffix in TEXT_FILE_EXTENSIONS | DOCUMENT_FILE_EXTENSIONS:
+                score -= 25
+                reasons.append(f"table_analyzer does not fit {suffix}")
+
+    required_args = {
+        "calculator": ["expression"],
+        "file_reader": ["path"],
+        "document_reader": ["path"],
+        "local_file_search": ["query"],
+        "table_analyzer": ["path"],
+        "format_converter": ["text", "target_format"],
+        "read_then_convert": ["path", "target_format"],
+        "python_sandbox": ["code"],
+        "python_unit_test_sandbox": ["code", "tests"],
+        "web_search": ["query"],
+    }
+    missing = [name for name in required_args.get(tool_name, []) if name not in args]
+    if missing:
+        score -= 20 * len(missing)
+        reasons.append(f"missing required args: {', '.join(missing)}")
+
+    return score, reasons
+
+
+def _rank_tool_candidates(task: dict, available_tools: list[str]) -> list[dict]:
+    hinted_tools = [
+        tool
+        for tool in task.get("task_tools", [])
+        if isinstance(tool, str) and tool.strip() and tool not in PSEUDO_MODEL_TOOLS
+    ]
+    candidate_names = list(dict.fromkeys(hinted_tools + available_tools))
+    ranked = []
+    for tool_name in candidate_names:
+        if tool_name not in available_tools:
+            ranked.append(
+                {
+                    "name": tool_name,
+                    "score": -100,
+                    "reasons": ["tool is not available in selected toolset"],
+                    "available": False,
+                }
+            )
+            continue
+        score, reasons = _score_tool_for_task(tool_name, task, hinted_tools)
+        ranked.append({"name": tool_name, "score": score, "reasons": reasons, "available": True})
+    return sorted(ranked, key=lambda item: item["score"], reverse=True)
+
+#  按匹配分降序排序，输出有序工具候选列表，给 Agent 选择最优工具。
+def _rank_model_candidates(task: dict, expert_models: dict) -> list[dict]:
+    ranked = []
+    for model_key, entry in expert_models.items():
+        if not isinstance(entry, dict):
+            continue
+        model_id = str(entry.get("model_id", model_key))
+        if not _task_matches_model(task, entry):
+            continue
+        role = str(entry.get("role", ""))
+        score = 35
+        task_types = [str(item).lower() for item in entry.get("task_types", []) if isinstance(item, str)]
+        task_name = _norm_text(task.get("task"))
+        if task_name in task_types:
+            score += 20
+        if role:
+            score += 5
+        ranked.append(
+            {
+                "name": model_id,
+                "score": score,
+                "role": role,
+                "reasons": [f"matched expert role/task types for `{task.get('task')}`"],
+            }
+        )
+    return sorted(ranked, key=lambda item: item["score"], reverse=True)
 
 
 # ---------------------------------------------------------------------------
@@ -83,16 +271,22 @@ def _task_matches_model(task: dict, model_entry: dict) -> bool:
         return any(keyword in task_name for keyword in ("summarize", "summary", "translate", "classify", "rewrite", "extract", "text", "intent", "field", "总结", "摘要", "翻译", "分类", "改写", "抽取"))
     return any(tool in task_types for tool in task_tools)
 
-
-def _select_resources_for_plan(plan: dict, config_path: Path) -> dict:
-    """为 plan 中的每个 task 填充 selected_tool / selected_model。
-
-    目前规则很保守：
-    - task_tools 中有真实 B3 工具：选择 selected_tool，交给 B3 执行
-    - task_tools 为空：根据抽象 task 名称选择专家模型
-    - light_text_generation / code_generation 这类旧伪工具会被忽略
+# 专家模型选择链路的顶层入口函数
+def _select_resources_for_plan(
+    plan: dict,
+    config_path: Path,
+    tools_config: str | Path | None = None,
+    toolset: str | None = None,
+) -> dict:
+    """
+    为 plan 中的每个 task 填充 selected_tool / selected_model。
+    资源选择采用轻量打分：
+    - planner 给出的 task_tools 只是提示，不再无条件选择第一个
+    - 根据任务名、参数、文件后缀和必填参数完整度选择真实 B3 工具
+    - 没有合适工具时，再按抽象 task 名称匹配专家模型
     """
     expert_models = _load_expert_models(config_path)
+    available_tools = _configured_tool_names(tools_config, config_path, toolset)
     selected_plan = deepcopy(plan)
     tasks = selected_plan.get("tasks", [])
     if not isinstance(tasks, list):
@@ -109,33 +303,36 @@ def _select_resources_for_plan(plan: dict, config_path: Path) -> dict:
             for tool in task_tools
             if isinstance(tool, str) and tool.strip() and tool not in PSEUDO_MODEL_TOOLS
         ]
-        selected_tool = task_tools[0] if task_tools else None
-        candidate_models = []
-        if not selected_tool:
-            candidate_models = [
-                str(entry.get("model_id", model_key))
-                for model_key, entry in expert_models.items()
-                if isinstance(entry, dict) and _task_matches_model(task, entry)
-            ]
+        tool_candidates = _rank_tool_candidates({**task, "task_tools": task_tools}, available_tools)
+        viable_tools = [item for item in tool_candidates if item["available"] and item["score"] > 0]
+        selected_tool = viable_tools[0]["name"] if viable_tools else None
+        model_candidates = [] if selected_tool else _rank_model_candidates(task, expert_models)
+        candidate_models = [item["name"] for item in model_candidates]
         selected_model = candidate_models[0] if candidate_models else None
         task["task_tools"] = task_tools
         task["selected_tool"] = selected_tool
-        task["candidate_models"] = candidate_models
         task["selected_model"] = selected_model
+        task["candidate_tools"] = tool_candidates[:5]
+        task["candidate_models"] = candidate_models
+        task["candidate_model_rankings"] = model_candidates[:5]
         if selected_model:
             task["selection_reason"] = (
-                f"Rule-based selection matched abstract task `{task.get('task')}` "
+                f"Ranked resource selection matched abstract task `{task.get('task')}` "
                 f"to expert model `{selected_model}`."
             )
         elif selected_tool:
+            top = viable_tools[0]
             task["selection_reason"] = (
-                f"Rule-based selection chose tool `{selected_tool}`; no expert model is required or matched."
+                f"Ranked resource selection chose tool `{selected_tool}` "
+                f"with score {top['score']}."
             )
         else:
             task["selection_reason"] = "No candidate tool or expert model was available for this task."
     selected_plan["resource_selection"] = {
-        "source": "rule_based",
+        "source": "ranked_rule_based",
         "expert_model_count": len(expert_models),
+        "available_tool_count": len(available_tools),
+        "toolset": toolset,
         "selected_task_count": len(tasks),
     }
     return selected_plan
@@ -166,7 +363,8 @@ def _plan_to_text(plan: dict) -> str:
 
 
 def _inject_plan_messages(messages: list[dict], plan: dict) -> list[dict]:
-    """把计划作为额外 system 指令注入到消息中。
+    """
+    把计划作为额外 system 指令注入到消息中。
 
     这是早期 plan guidance 路径保留下来的 helper，目前主流程主要使用
     execute_plan 后的 task_results_as_messages。
@@ -237,13 +435,14 @@ def _task_prompt(task: dict[str, Any]) -> str:
         return f"Task: {task.get('task')}\nText: {args['text']}"
     return f"Task: {task.get('task')}\nArgs: {json.dumps(args, ensure_ascii=False)}"
 
-
+# 专家模型任务独立执行器
 def run_expert_task(
     task: dict[str, Any],
     config_path: str | Path | None = None,
     max_new_tokens: int = 128,
 ) -> dict[str, Any]:
-    """执行一个专家模型 task，并封装为 TaskExecutionResult。
+    """
+    执行一个专家模型 task，并封装为 TaskExecutionResult。
 
     这里是真实加载 transformers 模型的路径；如果本机模型或 torch 环境不可用，
     错误会被捕获进 result["error"]，不会让整个 plan 执行崩掉。
@@ -259,6 +458,7 @@ def run_expert_task(
     dependencies = [str(item) for item in dependencies]
 
     try:
+        # 加载选定模型
         if not selected_model:
             raise ValueError("task has no selected_model; run tool execution instead")
         entry = find_expert_model(str(selected_model), config_path)
@@ -328,7 +528,8 @@ def run_expert_task(
 
 
 def generate_final_response(user_request: str, task_results: list[dict]) -> dict:
-    """规则版最终回答生成。
+    """
+    规则版最终回答生成。
 
     mock 模式和模型合成失败时会走这里，用 task_results 中最后一个有效输出拼最终回答。
     """
@@ -361,7 +562,8 @@ def get_nested(data: Any, dotted_path: str) -> Any:
 
 
 def resolve_value(value: Any, results_by_task_id: dict[str, dict]) -> Any:
-    """解析 task args 中引用前序任务输出的占位符。
+    """
+    解析 task args 中引用前序任务输出的占位符。
 
     支持形如 {{task_001.output.field}} 的字符串，也支持 list/dict 递归解析。
     """
@@ -397,6 +599,88 @@ def dependencies_succeeded(task: dict, results_by_task_id: dict[str, dict]) -> b
         return False
     return all(dep in results_by_task_id and results_by_task_id[dep].get("status") == "success" for dep in dependencies)
 
+
+def topological_sort_tasks(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """按依赖关系对规划任务排序"""
+    if not isinstance(tasks, list):
+        raise ValueError("tasks must be a list")
+
+    task_by_id: dict[str, dict[str, Any]] = {}
+    original_order: dict[str, int] = {}
+
+    for index, task in enumerate(tasks):
+        if not isinstance(task, dict):
+            raise ValueError(f"task at index {index} must be an object")
+
+        task_id = task.get("id")
+        if not isinstance(task_id, str) or not task_id.strip():
+            raise ValueError(f"task at index {index} is missing a valid id")
+
+        task_id = task_id.strip()
+        if task_id in task_by_id:
+            raise ValueError(f"duplicate task id: {task_id}")
+
+        task_by_id[task_id] = task
+        original_order[task_id] = index
+
+    dependencies_by_id: dict[str, list[str]] = {}
+
+    for task_id, task in task_by_id.items():
+        raw_dependencies = task.get("dependencies", [])
+        if raw_dependencies is None:
+            raw_dependencies = []
+
+        if not isinstance(raw_dependencies, list):
+            raise ValueError(f"dependencies of task {task_id} must be a list")
+
+        dependencies: list[str] = []
+        for dep in raw_dependencies:
+            if not isinstance(dep, str) or not dep.strip():
+                raise ValueError(f"dependency of task {task_id} must be a non-empty string")
+
+            dep_id = dep.strip()
+            if dep_id == task_id:
+                raise ValueError(f"task {task_id} cannot depend on itself")
+
+            if dep_id not in task_by_id:
+                raise ValueError(f"task {task_id} depends on missing task id: {dep_id}")
+
+            dependencies.append(dep_id)
+
+        dependencies_by_id[task_id] = dependencies
+
+    sorted_task_ids: list[str] = []
+    state: dict[str, str] = {}
+    visiting_stack: list[str] = []
+
+    def visit(task_id: str) -> None:
+        current_state = state.get(task_id)
+
+        if current_state == "done":
+            return
+
+        if current_state == "visiting":
+            cycle_start = visiting_stack.index(task_id)
+            cycle = visiting_stack[cycle_start:] + [task_id]
+            raise ValueError(f"circular task dependencies detected: {' -> '.join(cycle)}")
+
+        state[task_id] = "visiting"
+        visiting_stack.append(task_id)
+
+        dependencies = dependencies_by_id.get(task_id, [])
+        dependencies = sorted(dependencies, key=lambda dep_id: original_order[dep_id])
+
+        for dep_id in dependencies:
+            visit(dep_id)
+
+        visiting_stack.pop()
+        state[task_id] = "done"
+        sorted_task_ids.append(task_id)
+
+    for task_id in sorted(task_by_id, key=lambda item: original_order[item]):
+        visit(task_id)
+
+    return [deepcopy(task_by_id[task_id]) for task_id in sorted_task_ids]
 
 def dependency_result(task: dict, reason: str) -> dict:
     """当依赖未满足时，生成 skipped 状态的 TaskExecutionResult。"""
@@ -465,7 +749,8 @@ def run_tool_task_via_b3(
     tools_config: str | Path,
     toolset: str | None,
 ) -> dict:
-    """执行工具型 task。
+    """
+    执行工具型 task。
 
     这里不直接调用 skill，而是复用 B3 的 execute_tool_calls，
     保持 tool schema、参数修复、日志和缓存行为都与主工具层一致。
@@ -502,7 +787,8 @@ def execute_plan(
     expert_config_path: str | Path | None = None,
     max_new_tokens: int = 96,
 ) -> list[dict]:
-    """按顺序执行一个已经完成资源选择的 plan。
+    """
+    按顺序执行一个已经完成资源选择的 plan。
 
     每个 task 有两条执行路径：
     - selected_model 非空：走专家模型
@@ -591,7 +877,8 @@ def _is_meta_task(task: dict) -> bool:
 
 
 def _normalize_plan(plan: dict) -> dict:
-    """压缩明显过度规划的 plan。
+    """
+    压缩明显过度规划的 plan。
 
     模型偶尔会把“最终回答、返回 JSON、结束流程”也写成 task。
     这些 task 不对应真实工具或专家模型，执行它们只会拉长 JSON 并增加截断概率。
@@ -643,7 +930,8 @@ def _generate_plan(
     tools_schema: list[dict],
     mode: str,
 ) -> tuple[dict, str | None, dict | None]:
-    """生成 plan。
+    """
+    生成 plan。
 
     mock 模式直接规则生成；prompt_json 模式调用模型生成，解析失败时 fallback 到 mock plan。
     返回值中的 error 只表示 plan 解析是否 fallback，不一定表示整体失败。
@@ -655,6 +943,7 @@ def _generate_plan(
         return plan, raw_text, None
     if mode == "prompt_json":
         raw_text = _prompt_json_generate_plan(config_path, config, messages, tools_schema)
+        raw_text = _strip_trailing_newlines(raw_text)
         try:
             plan = _parse_plan_output(raw_text)
             plan = _normalize_plan(plan)
@@ -681,7 +970,8 @@ def _synthesize_final_ai_message(
     mode: str,
     schema_passing: str,
 ) -> tuple[dict, str | None, dict | None, dict]:
-    """把执行结果合成最终 AIMessage。
+    """
+    把执行结果合成最终 AIMessage。
 
     mock 模式直接用规则答案；prompt_json 模式会再调用一次本地模型做总结。
     如果最终总结模型输出解析失败，会 fallback 到规则答案。
@@ -713,6 +1003,7 @@ def _synthesize_final_ai_message(
             [],
             schema_passing,
         )
+        raw_text = _strip_trailing_newlines(raw_text)
         parsed_candidate, ai_message = _parse_model_output(raw_text)
         if ai_message.get("tool_calls"):
             raise ValueError("final synthesis must not request additional tool calls")

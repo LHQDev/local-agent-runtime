@@ -5,6 +5,6 @@
   },
   {
     "role": "user",
-    "content": "Please read docs/agent_intro.txt and calculate 23 * 17 + 9. Use both results to prepare a final summary."
+    "content": "Please read b4_file/agent_intro.txt and calculate 23 * 17 + 9. Use both results to prepare a final summary."
   }
 ]
